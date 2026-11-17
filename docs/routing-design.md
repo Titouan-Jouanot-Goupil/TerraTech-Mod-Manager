@@ -69,3 +69,24 @@ Not done yet, versus the design above:
 - A machine busy with another recipe is skipped, not queued, so there is no adding up of counts across fabricators on one machine.
 - The score weights are guesses.
 - ❓ Whether `Stack.Take` moves items properly between conveyor stacks (direction, animation). The summary's "refused move(s)" count tells.
+
+## 0.1.0-dev test (2026-11-17) → 0.2.0-dev
+
+What the player saw: items sometimes stopped on conveyors, with the front one stuck and the rest queued behind it, and the fabricator never got its orange.
+
+What the log showed:
+
+- Searches worked: about 305 stacks visited, no recursion error from our side. Jobs were sent to `GSO_ComponentFactory_323` and `GC_Refinery_223` (the recursion works).
+- `GSO_ComponentFactory_323 needs Chunk 1 x2 (2 found …)` repeated every minute (Chunk 1 is probably the orange). Items were claimed, then let go: "0 item(s) on the way". `delivered 2` only once.
+- **Cause: distances ignored conveyor direction** (an undirected graph). The "shorter" route ran backwards, so the release filter refused the conveyor's real forward move. The front item froze for 15 s, then the claim was dropped.
+- Also a crash, `Collection was modified` in `RefreshRequesters`: a scratch list was reused inside its own loop.
+
+Changes in 0.2.0-dev:
+
+- **One-way graph**. From a conveyor, items only go to the stacks in its `m_OutputStacks`; into a conveyor, only from stacks in its `m_InputStacks`. Moves inside one block, and between two non-conveyors, are allowed. A conveyor with empty lists is treated as two-way. Distances are computed backwards along these one-way connections.
+- **The game carries items**. The mod only `Take`s an item itself for the last hop into the requester, or when the game hasn't moved it for 2 heartbeats.
+- The release filter never blocks a move inside one block, or of an item that isn't on the requester's map.
+- Crash fixed.
+- New log lines:
+  - a one-time `graph: … Conveyor samples:` showing whether a conveyor's input/output lists hold its own stacks or its neighbours'. ❓ The direction rule assumes neighbours'; if the log says "own", the rule must change.
+  - the summary now counts `item(s) let go after 15s stuck`.

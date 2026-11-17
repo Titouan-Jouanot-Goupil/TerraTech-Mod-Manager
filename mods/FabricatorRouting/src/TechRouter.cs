@@ -35,6 +35,9 @@ public class TechRouter
     const BindingFlags Any = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
     static readonly FieldInfo s_InputStacks = typeof(ModuleItemConsume).GetField("m_InputStacks", Any);
     static readonly FieldInfo s_Output = typeof(ModuleItemConsume).GetField("m_Output", Any);
+    static readonly FieldInfo s_ConvInputs = typeof(ModuleItemConveyor).GetField("m_InputStacks", Any);
+    static readonly FieldInfo s_ConvOutputs = typeof(ModuleItemConveyor).GetField("m_OutputStacks", Any);
+    static bool s_ConveyorShapeLogged;
 
     // Filters stay on a block for the whole game session (no public remove), so remember
     // which holders already have ours, across routers and mod reloads.
@@ -49,6 +52,10 @@ public class TechRouter
         public Kind Kind;
         public ModuleItemConsume Machine;   // for Kind.Machine
         public bool IsMachineOutput;
+        // One-way connections: where an item on this stack can go, and where it can come from.
+        // Conveyors only carry items one way (0.1.0-dev ignored that, and routed items backwards).
+        public List<ModuleItemHolder.Stack> Out = new List<ModuleItemHolder.Stack>();
+        public List<ModuleItemHolder.Stack> In = new List<ModuleItemHolder.Stack>();
     }
 
     class Requester
@@ -69,6 +76,8 @@ public class TechRouter
         public ItemTypeInfo Type;
         public Requester Req;
         public float LastMove;
+        public ModuleItemHolder.Stack LastStack;
+        public int SameStackBeats;   // heartbeats spent on LastStack
     }
 
     class Job
@@ -99,11 +108,12 @@ public class TechRouter
     int m_GraphSignature = -1;
     float m_LastGraphBuild = -1000f;
     int m_LastHeartbeat = -1;
-    int m_Delivered, m_MoveFails;
+    int m_Delivered, m_MoveFails, m_LetGo;
     float m_NextSummary;
 
     // scratch
     readonly List<int> m_ToRemove = new List<int>();
+    readonly List<int> m_GoneReqs = new List<int>();
     readonly Queue<ModuleItemHolder.Stack> m_Queue = new Queue<ModuleItemHolder.Stack>();
 
     public TechRouter(FabricatorRoutingMod mod, Tank tech)
@@ -144,11 +154,13 @@ public class TechRouter
         if (now >= m_NextSummary)
         {
             m_NextSummary = now + 30f;
-            if (m_Claims.Count > 0 || m_Jobs.Count > 0 || m_Delivered > 0 || m_MoveFails > 0)
+            if (m_Claims.Count > 0 || m_Jobs.Count > 0 || m_Delivered > 0 || m_MoveFails > 0 || m_LetGo > 0)
                 m_Mod.Log("tech '" + m_Tech.name + "': " + m_Reqs.Count + " requester(s), " + m_Claims.Count + " item(s) on the way, "
-                    + m_Jobs.Count + " machine job(s), delivered " + m_Delivered + " in the last 30s, " + m_MoveFails + " refused move(s).");
+                    + m_Jobs.Count + " machine job(s), delivered " + m_Delivered + " in the last 30s, " + m_MoveFails + " refused move(s), "
+                + m_LetGo + " item(s) let go after " + ClaimStuckSeconds + "s stuck.");
             m_Delivered = 0;
             m_MoveFails = 0;
+            m_LetGo = 0;
         }
     }
 
@@ -185,6 +197,92 @@ public class TechRouter
                 m_Nodes[s] = n;
             }
         }
+        BuildDirections();
+    }
+
+    static List<ModuleItemHolder.Stack> ConvList(FieldInfo f, ModuleItemConveyor c)
+    {
+        return f != null && c != null ? f.GetValue(c) as List<ModuleItemHolder.Stack> : null;
+    }
+
+    // Item can go from s to nb?
+    //  - same block: yes (internal moves);
+    //  - from a conveyor: only to the stacks in its m_OutputStacks;
+    //  - into a conveyor: only if s is in that conveyor's m_InputStacks;
+    //  - between two non-conveyors (silo next to a machine...): yes.
+    // If a conveyor has empty lists (unknown), it is treated as two-way.
+    bool CanFlow(Node from, Node to)
+    {
+        if (from.Holder == to.Holder) return true;
+        ModuleItemConveyor fc = from.Holder.Conveyor, tc = to.Holder.Conveyor;
+        if (fc != null)
+        {
+            List<ModuleItemHolder.Stack> outs = ConvList(s_ConvOutputs, fc), ins = ConvList(s_ConvInputs, fc);
+            bool known = (outs != null && outs.Count > 0) || (ins != null && ins.Count > 0);
+            if (known) return outs != null && outs.Contains(to.Stack);
+        }
+        if (tc != null)
+        {
+            List<ModuleItemHolder.Stack> outs = ConvList(s_ConvOutputs, tc), ins = ConvList(s_ConvInputs, tc);
+            bool known = (outs != null && outs.Count > 0) || (ins != null && ins.Count > 0);
+            if (known) return ins != null && ins.Contains(from.Stack);
+        }
+        return true;
+    }
+
+    void BuildDirections()
+    {
+        int edges = 0, twoWay = 0;
+        foreach (Node n in m_Nodes.Values)
+        {
+            ModuleItemHolder.Stack[] nbs = n.Stack.connectedNeighbourStacks;
+            if (nbs == null) continue;
+            foreach (ModuleItemHolder.Stack nbStack in nbs)
+            {
+                Node nb;
+                if (nbStack == null || !m_Nodes.TryGetValue(nbStack, out nb)) continue;
+                if (CanFlow(n, nb))
+                {
+                    n.Out.Add(nb.Stack);
+                    nb.In.Add(n.Stack);
+                    edges++;
+                    if (CanFlow(nb, n)) twoWay++;
+                }
+            }
+        }
+        if (!s_ConveyorShapeLogged)
+        {
+            s_ConveyorShapeLogged = true;
+            LogConveyorShape(edges, twoWay);
+        }
+    }
+
+    // One-time check of what the conveyors' input/output lists hold (own stacks or the
+    // neighbours'), so the direction rule above can be confirmed from the log.
+    void LogConveyorShape(int edges, int twoWay)
+    {
+        int shown = 0;
+        var sb = new StringBuilder();
+        sb.Append("graph: ").Append(m_Nodes.Count).Append(" stacks, ").Append(edges).Append(" one-way connections (").Append(twoWay / 2).Append(" pairs both ways). Conveyor samples:");
+        foreach (ModuleItemConveyor c in m_Tech.blockman.IterateBlockComponents<ModuleItemConveyor>())
+        {
+            if (c == null || shown >= 3) break;
+            ModuleItemHolder h = c.GetComponent<ModuleItemHolder>();
+            List<ModuleItemHolder.Stack> ins = ConvList(s_ConvInputs, c), outs = ConvList(s_ConvOutputs, c);
+            sb.Append("\n    ").Append(c.block != null ? c.block.name : "?").Append(": own stacks=").Append(h != null ? h.NumStacks : -1)
+              .Append(" inputs=").Append(Describe(ins, h)).Append(" outputs=").Append(Describe(outs, h));
+            shown++;
+        }
+        m_Mod.Log(sb.ToString());
+    }
+
+    static string Describe(List<ModuleItemHolder.Stack> list, ModuleItemHolder own)
+    {
+        if (list == null) return "null";
+        int mine = 0, other = 0;
+        foreach (ModuleItemHolder.Stack s in list)
+            if (s != null) { if (s.myHolder == own) mine++; else other++; }
+        return list.Count + "(own " + mine + ", neighbour " + other + ")";
     }
 
     static void AddFilters(ModuleItemHolder h)
@@ -214,7 +312,8 @@ public class TechRouter
         return n.Kind == Kind.Conveyor || n.Kind == Kind.Other;
     }
 
-    // Distance (in hops) from every reachable stack to the requester's inputs.
+    // Distance (in one-way hops) from every stack that can reach the requester's inputs.
+    // Walks the connections backwards (In), so the distance follows conveyor directions.
     void EnsureDistances(Requester r)
     {
         if (r.DistGraphVersion == m_GraphVersion && r.Dist != null)
@@ -232,14 +331,13 @@ public class TechRouter
             ModuleItemHolder.Stack s = m_Queue.Dequeue();
             int d = r.Dist[s];
             Node n;
+            if (!m_Nodes.TryGetValue(s, out n)) continue;
             bool isStart = r.Inputs.Contains(s);
-            if (!isStart && (!m_Nodes.TryGetValue(s, out n) || !IsPassThrough(n)))
+            if (!isStart && !IsPassThrough(n))
                 continue; // silos and machines are end points
-            ModuleItemHolder.Stack[] nbs = s.connectedNeighbourStacks;
-            if (nbs == null) continue;
-            foreach (ModuleItemHolder.Stack nb in nbs)
+            foreach (ModuleItemHolder.Stack nb in n.In)
             {
-                if (nb == null || r.Dist.ContainsKey(nb) || !m_Nodes.ContainsKey(nb))
+                if (nb == null || r.Dist.ContainsKey(nb))
                     continue;
                 if (nb.myHolder == r.Holder)
                     continue; // never route through the requester itself
@@ -274,11 +372,12 @@ public class TechRouter
         }
 
         // forget requesters that are done or gone, and their claims
-        m_ToRemove.Clear();
+        // (own list: DropClaimsOf uses m_ToRemove, which crashed 0.1.0-dev here)
+        m_GoneReqs.Clear();
         foreach (KeyValuePair<int, Requester> kv in m_Reqs)
             if (kv.Value.LastSeen != now) // not seen in this pass: recipe done, cleared or block gone
-                m_ToRemove.Add(kv.Key);
-        foreach (int id in m_ToRemove)
+                m_GoneReqs.Add(kv.Key);
+        foreach (int id in m_GoneReqs)
         {
             Requester gone = m_Reqs[id];
             m_Reqs.Remove(id);
@@ -500,14 +599,29 @@ public class TechRouter
             EnsureDistances(c.Req);
             int d;
             if (!c.Req.Dist.TryGetValue(s, out d)) { m_ToRemove.Add(kv.Key); continue; } // left our map
+            if (s != c.LastStack)
+            {
+                c.LastStack = s;
+                c.SameStackBeats = 0;
+                c.LastMove = now;
+            }
+            else
+            {
+                c.SameStackBeats++;
+            }
+            // The game carries items along conveyors itself (the release filter keeps a claimed
+            // item on its route). We only push it ourselves for the last hop into the
+            // requester, which the game's failing search never does, or when the game has
+            // not moved it for 2 heartbeats (e.g. at a junction).
             ModuleItemHolder.Stack next = NextHop(c.Req, s, d, item);
-            if (next != null)
+            bool lastHop = next != null && c.Req.Inputs.Contains(next);
+            if (next != null && (lastHop || c.SameStackBeats >= 2))
             {
                 ModuleItemHolder.AcceptResult res = next.Take(item, false, false);
-                if (res.IsSuccess) { c.LastMove = now; continue; }
+                if (res.IsSuccess) { c.LastMove = now; c.SameStackBeats = 0; continue; }
                 m_MoveFails++;
             }
-            if (now - c.LastMove > ClaimStuckSeconds) m_ToRemove.Add(kv.Key);
+            if (now - c.LastMove > ClaimStuckSeconds) { m_ToRemove.Add(kv.Key); m_LetGo++; }
         }
         foreach (int id in m_ToRemove)
             m_Claims.Remove(id);
@@ -515,9 +629,9 @@ public class TechRouter
 
     ModuleItemHolder.Stack NextHop(Requester r, ModuleItemHolder.Stack s, int d, Visible item)
     {
-        ModuleItemHolder.Stack[] nbs = s.connectedNeighbourStacks;
-        if (nbs == null) return null;
-        foreach (ModuleItemHolder.Stack nb in nbs)
+        Node here;
+        if (!m_Nodes.TryGetValue(s, out here)) return null;
+        foreach (ModuleItemHolder.Stack nb in here.Out)
         {
             if (nb == null) continue;
             int nd;
@@ -562,11 +676,12 @@ public class TechRouter
         Claim c;
         if (m_Claims.TryGetValue(item.ID, out c))
         {
-            if (to == null) return true;
+            if (to == null || to.myHolder == from.myHolder) return true; // moves inside one block
             if (c.Req.Inputs.Contains(to)) return true;
             if (c.Req.Dist == null) return true;
             int df, dt;
-            if (!c.Req.Dist.TryGetValue(from, out df) || !c.Req.Dist.TryGetValue(to, out dt)) return false;
+            if (!c.Req.Dist.TryGetValue(from, out df)) return true;          // not on our map: don't interfere
+            if (!c.Req.Dist.TryGetValue(to, out dt)) return false;           // leads off the route
             return dt < df;
         }
         Node n;
