@@ -1,8 +1,8 @@
 // FabricatorRefresh: unsticks fabricators whose resources circle on the conveyors without
 // ever going in. It does automatically what removing and re-adding the fabricator does.
 //
-// When a working fabricator (recipe selected, items missing, not running) makes no progress
-// for StuckSeconds, its whole tech is reset:
+// When a working fabricator (recipe selected, inputs missing) makes no progress for
+// StuckSeconds, or when the player presses Ctrl+Shift+R, its whole tech is reset:
 //   1. every item route on that tech is forgotten (TechHolders.m_RequestedItems: item ID ->
 //      next conveyor hop). Items keep a stale route and loop past a fabricator that wants them.
 //   2. each working fabricator's cached map of conveyor paths (ItemListRequest) is flagged
@@ -28,7 +28,9 @@ public class FabricatorRefreshMod : ModBase
     const float CheckIntervalSeconds = 3f;   // how often fabricators are checked
     const float StuckSeconds = 12f;          // no progress for this long = stuck
     const float TechCooldownSeconds = 15f;   // minimum time between two resets of one tech
-    const int MaxResetLogs = 30;             // reset lines written to the log (then silent)
+    const int MaxResetLogs = 30;             // automatic reset lines written to the log (then silent)
+    const float DiagIntervalSeconds = 30f;   // diagnostic dump of working fabricators...
+    const int MaxDiagLogs = 10;              // ...this many times per session
 
     const string Tag = "[FabricatorRefresh] ";
     const BindingFlags Any = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
@@ -50,11 +52,13 @@ public class FabricatorRefreshMod : ModBase
     readonly List<int> m_ToForget = new List<int>();
     float m_NextCheck;
     int m_ResetLogs;
+    int m_DiagLogs;
+    float m_NextDiag;
     int m_ErrorCount;
 
     public override void Init()
     {
-        Debug.Log(Tag + "v" + Version + " loaded. Check every " + CheckIntervalSeconds + "s, stuck after " + StuckSeconds + "s. Found: UpdateItemRequests="
+        Debug.Log(Tag + "v" + Version + " loaded. Check every " + CheckIntervalSeconds + "s, stuck after " + StuckSeconds + "s, Ctrl+Shift+R forces a reset. Found: UpdateItemRequests="
             + (s_UpdateItemRequests != null) + " m_ItemListRequest=" + (s_ItemListRequest != null) + " m_RequestedItems=" + (s_RequestedItems != null));
     }
 
@@ -67,12 +71,20 @@ public class FabricatorRefreshMod : ModBase
 
     public override void Update()
     {
-        if (Time.unscaledTime < m_NextCheck)
-            return;
-        m_NextCheck = Time.unscaledTime + CheckIntervalSeconds;
         try
         {
-            CheckAll();
+            // Ctrl+Shift+R: reset every tech that has a working fabricator, right now.
+            if (Input.GetKeyDown(KeyCode.R)
+                && (Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl))
+                && (Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift)))
+            {
+                CheckAll(true);
+                return;
+            }
+            if (Time.unscaledTime < m_NextCheck)
+                return;
+            m_NextCheck = Time.unscaledTime + CheckIntervalSeconds;
+            CheckAll(false);
         }
         catch (Exception e)
         {
@@ -88,7 +100,7 @@ public class FabricatorRefreshMod : ModBase
         return net != null && net.IsMultiplayer() && !net.IsServer;
     }
 
-    void CheckAll()
+    void CheckAll(bool manual)
     {
         ManTechs techs = Singleton.Manager<ManTechs>.inst;
         ManPlayer player = Singleton.Manager<ManPlayer>.inst;
@@ -96,7 +108,14 @@ public class FabricatorRefreshMod : ModBase
             return;
 
         float now = Time.unscaledTime;
+        bool diagnose = !manual && m_DiagLogs < MaxDiagLogs && now >= m_NextDiag;
+        if (diagnose)
+        {
+            m_NextDiag = now + DiagIntervalSeconds;
+            m_DiagLogs++;
+        }
         int team = player.PlayerTeam;
+        int manualResets = 0;
         foreach (Tank tech in techs.CurrentTechs)
         {
             if (tech == null || tech.Team != team || tech.blockman == null)
@@ -112,6 +131,18 @@ public class FabricatorRefreshMod : ModBase
                 if (IsStuck(fab, now))
                     stuck++;
             }
+            if (m_Working.Count == 0)
+                continue;
+            if (diagnose)
+                LogDiagnostics(tech);
+
+            if (manual)
+            {
+                m_LastTechReset[tech.GetInstanceID()] = now;
+                ResetTech(tech, stuck, now, true);
+                manualResets++;
+                continue;
+            }
             if (stuck == 0)
                 continue;
 
@@ -120,13 +151,47 @@ public class FabricatorRefreshMod : ModBase
             if (m_LastTechReset.TryGetValue(techId, out last) && now - last < TechCooldownSeconds)
                 continue;
             m_LastTechReset[techId] = now;
-            ResetTech(tech, stuck, now);
+            ResetTech(tech, stuck, now, false);
         }
+        if (manual && manualResets == 0)
+            Debug.Log(Tag + "Ctrl+Shift+R: no tech of yours has a fabricator with a recipe selected.");
         ForgetOldFabricators(now);
     }
 
-    // Stuck = waiting for items, not running, and the number of missing inputs has not
-    // gone down for StuckSeconds.
+    // What the game reports for each working fabricator, so the stuck rule is based on facts.
+    void LogDiagnostics(Tank tech)
+    {
+        int routes = -1;
+        if (tech.Holders != null && s_RequestedItems != null)
+        {
+            IDictionary requested = s_RequestedItems.GetValue(tech.Holders) as IDictionary;
+            if (requested != null)
+                routes = requested.Count;
+        }
+        var sb = new System.Text.StringBuilder();
+        sb.Append(Tag).Append("diag #").Append(m_DiagLogs).Append(" tech '").Append(tech.name).Append("': ")
+          .Append(m_Working.Count).Append(" working fabricator(s), ").Append(routes).Append(" item route(s)");
+        foreach (ModuleItemConsume fab in m_Working)
+        {
+            List<ItemTypeInfo> remaining = fab.InputsRemaining;
+            List<ItemTypeInfo> wanted = fab.WantedItems;
+            FabState st;
+            m_Fabs.TryGetValue(fab.GetInstanceID(), out st);
+            sb.Append("\n    ").Append(fab.block != null ? fab.block.name : "?")
+              .Append(" #").Append(fab.GetInstanceID())
+              .Append(" operating=").Append(fab.IsOperating)
+              .Append(" producing=").Append(fab.IsProducingItem)
+              .Append(" hasWanted=").Append(fab.HasWantedItems)
+              .Append(" wanted=").Append(wanted != null ? wanted.Count : -1)
+              .Append(" inputsRemaining=").Append(remaining != null ? remaining.Count : -1)
+              .Append(" unchangedFor=").Append(st != null ? ((int)(Time.unscaledTime - st.SinceTime)).ToString() + "s" : "?");
+        }
+        Debug.Log(sb.ToString());
+    }
+
+    // Stuck = it still needs inputs and neither the missing inputs nor the wanted items
+    // have changed for StuckSeconds. (v0.2.0 also required HasWantedItems && !IsOperating:
+    // in game that never became true, so no reset ever happened.)
     bool IsStuck(ModuleItemConsume fab, float now)
     {
         int id = fab.GetInstanceID();
@@ -139,18 +204,19 @@ public class FabricatorRefreshMod : ModBase
         st.LastSeen = now;
 
         List<ItemTypeInfo> remaining = fab.InputsRemaining;
-        int count = remaining != null ? remaining.Count : 0;
-        bool waiting = fab.HasWantedItems && !fab.IsOperating && count > 0;
-        if (!waiting || count != st.LastRemaining)
+        List<ItemTypeInfo> wanted = fab.WantedItems;
+        int missing = remaining != null ? remaining.Count : 0;
+        int signature = missing * 1000 + (wanted != null ? wanted.Count : 0);
+        if (missing == 0 || signature != st.LastRemaining)
         {
-            st.LastRemaining = waiting ? count : -1;
+            st.LastRemaining = missing == 0 ? -1 : signature;
             st.SinceTime = now;
             return false;
         }
         return now - st.SinceTime >= StuckSeconds;
     }
 
-    void ResetTech(Tank tech, int stuck, float now)
+    void ResetTech(Tank tech, int stuck, float now, bool manual)
     {
         // 1. forget every item route on this tech
         int routes = -1;
@@ -184,10 +250,11 @@ public class FabricatorRefreshMod : ModBase
                 st.SinceTime = now; // give it a fresh StuckSeconds before judging again
         }
 
-        if (m_ResetLogs < MaxResetLogs)
+        if (manual || m_ResetLogs < MaxResetLogs)
         {
-            m_ResetLogs++;
-            Debug.Log(Tag + "reset tech '" + tech.name + "': " + stuck + " stuck fabricator(s), cleared "
+            if (!manual)
+                m_ResetLogs++;
+            Debug.Log(Tag + (manual ? "Ctrl+Shift+R " : "") + "reset tech '" + tech.name + "': " + stuck + " stuck fabricator(s), cleared "
                 + (routes >= 0 ? routes.ToString() : "?") + " item route(s), rebuilt " + rebuilt + " fabricator(s)."
                 + (m_ResetLogs == MaxResetLogs ? " (further resets not logged)" : ""));
         }

@@ -45,7 +45,7 @@ Status: ✅ **the game loads it** (tested in game 2026-11-17: `LOADED`, then `In
 ## Traps
 
 - **Windows app control blocks freshly compiled `.exe` files** on this PC ("Une stratégie de contrôle d'application a bloqué ce fichier"). Tools are C# source loaded with `Add-Type` instead. ✅ It does **not** stop the game from loading the mod DLL (tested in game).
-- `csc.exe` (built into Windows, `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319`) only knows **C# 5**: no `$"..."`, no `?.`, no `=>` members. It needs `/noconfig /nostdlib+` and references to the game's own `mscorlib/System/System.Core`, otherwise it fails with error CS1703 (duplicate assemblies).
+- `csc.exe` (built into Windows, `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319`) only knows **C# 5**: no `$"..."`, no `?.`, no `=>` members. It needs `/noconfig /nostdlib+` and references to the game's own `mscorlib/System/System.Core`, otherwise it fails with error CS1703 (duplicate assemblies). Using `Module.block` also needs `UnityEngine.Networking.dll` (error CS0012 about `MessageBase`). It's now in `code_references`. `UnityEngine.Input`/`KeyCode` are in `UnityEngine.CoreModule`.
 - Many useful game methods are `private`. Without Harmony, call them by reflection (`GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)`) and check for `null` in case a game update renames them.
 
 ## API and hooks
@@ -75,4 +75,11 @@ Worked out from member names and types, not from reading the game's code:
 
 ## Ideas not tested yet
 
-- ❓ FabricatorRefresh v0.2.0: when a working fabricator makes no progress for 12 s, the mod clears that tech's `m_RequestedItems`, flags each working fabricator's `ItemListRequest` dirty, and calls `UpdateItemRequests()`. Look for `[FabricatorRefresh] reset tech ...` in the log. To check: whether the looping items go in afterwards, and whether a fabricator that simply has no ore available (it resets its tech every 15 s) causes any visible side effect.
+- ❌ FabricatorRefresh v0.2.0's stuck rule (`HasWantedItems && !IsOperating`, with `InputsRemaining` unchanged for 12 s) **never fired** in game (2026-11-17): no `reset tech` line at all while items were looping. So the reset itself was not tested. At least one of those flags does not mean what its name suggests.
+- ✅ Removing and re-adding a fabricator unsticks the loop in that same save (player test, 2026-11-17). So the jam can be cleared from the tech's side.
+- ❓ FabricatorRefresh v0.3.0:
+  - stuck = inputs still missing and (`InputsRemaining`, `WantedItems`) counts unchanged for 12 s;
+  - **Ctrl+Shift+R** forces the reset (clear `m_RequestedItems`, flag each `ItemListRequest` dirty, `UpdateItemRequests()`);
+  - every 30 s (10 times) it logs `diag #n`, the real `operating/producing/hasWanted/wanted/inputsRemaining` values of each working fabricator.
+  
+  If Ctrl+Shift+R does not clear a loop that re-adding the fabricator does clear, the reset is missing something that `OnBlockAddedOrRemoved` does.
