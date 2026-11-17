@@ -90,3 +90,20 @@ Changes in 0.2.0-dev:
 - New log lines:
   - a one-time `graph: … Conveyor samples:` showing whether a conveyor's input/output lists hold its own stacks or its neighbours'. ❓ The direction rule assumes neighbours'; if the log says "own", the rule must change.
   - the summary now counts `item(s) let go after 15s stuck`.
+
+## 0.2.0-dev test (2026-11-17) → 0.3.0-dev: no tags
+
+Log facts:
+
+- Every sampled `GSO_Conveyor_111`: own stacks=1, `m_InputStacks` = 1 neighbour, **`m_OutputStacks` = 0**. The game only records where a conveyor receives from. 0.2.0-dev's rule ("from a conveyor, only to its outputs") cut every route: searches covered 2–3 stacks instead of ~300, so every result was "no source".
+- Graph size on the player's base: 778 stacks, 806 one-way connections.
+
+**Player decision: no tags.** Items must not belong to a requester or a machine. That drops 0.1/0.2-dev's claims, and silos and machine outputs no longer hold items for a requester. This replaces the "remember the count per machine / accept only the count" parts above with counting:
+
+- For each item type some requester misses, a **distance map** goes backwards from the input stacks of every requester missing it. Each stack is visited once.
+- **Junction rule** (release filter): an item of a demanded type may leave a pass-through stack only toward a closer stack, and only when one of the exits is closer. Straight conveyors are never blocked.
+- **Last hop**: an item next to a requester missing its type is `Take`n in by the mod. An item stalled 2 heartbeats at a junction is pushed to the best exit.
+- **Sources**: silos and finished machine outputs push items out only while `missing − moving > 0`, where `moving` is the number of items of that type on conveyors inside the map.
+- **Machines (recursion)** stay. If the items in reach don't cover a need, the nearest machine that `ConvertsToType` gets `MakeRecipeRequest` (busy machines are skipped). A machine with a job accepts only its recipe's missing inputs.
+- **Direction rule**: into a conveyor only from its `m_InputStacks`; out of a conveyor anywhere except its `m_InputStacks`; everything else is allowed.
+- **Log**: `graph: N stacks, M one-way connections`, `ask: … (k in reach, asked 'X' to make it | no machine can make it)`, and a 30 s summary per type (missing, moving, map size) with delivered, pushed, sent-from-sources and refused moves.
