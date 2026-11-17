@@ -123,3 +123,22 @@ What the player saw: "almost" working, but some items moved **backwards**, again
   - the accept filter: a machine with a job only takes its recipe's missing inputs.
 - **Dropped**: silos and machine outputs sending items out. A silo's items only reach a requester if the game moves them, or if the silo sits right next to the requester.
 - **Log**: the 30 s summary shows `pulled N, refused pulls M` per tech, with missing, moving and map size per type.
+
+## 0.4.0-dev test (2026-11-17) → 0.5.0-dev
+
+What the player saw: it got further than before. Factories made some components for the big fabricator, then stopped making the rest. Some oranges passed factories that needed them without being pulled.
+
+Log facts:
+
+- The chain works. `HE_Fabricator_332` went from missing Chunk 52/56/61/66 to only Chunk 66, through jobs on `GSO_ComponentFactory_323` and `GC_Refinery_223`.
+- **Stalls come from our job handling.**
+  - A busy nearest factory gave `'…' is busy`, and the need waited the full 60 s retry. Other factories that could make it were never tried.
+  - A job was dropped on the next heartbeat whenever the machine showed no recipe (`machine jobs 0` right after `asked … to make Chunk 66`), maybe before the machine had even started it. Then another 60 s wait.
+- Pulls: 0–8 `refused pulls` per 30 s, with no reason logged. The game graph is now 979 one-way connections (the direction fix gave more connections).
+
+Changes in 0.5.0-dev:
+
+- **Every machine in reach that can make the item is tried**, nearest first, until one takes the job.
+- **Re-ask after 5 s** (instead of 60 s) when all able machines are busy or when a job ends. Identical ask lines are not logged again.
+- **Job grace of 5 s**: a job only ends when its machine has no recipe after it showed one (finished), or never showed one within 5 s. That last case is logged as `never took the recipe … (CanHonourRequests=…)`.
+- **Refusal reasons**: the 30 s summary lists refused pulls by the game's `ResultCode` and source kind (e.g. `ReleaseFilterFail from Conveyor x3`). It also counts how many refused items the game itself had reserved (`TechHolders.IsItemRequested`, i.e. the game's own "tags"). ❓ This answers whether the game's own reservations block our pulls. The mod has no tags of its own since 0.3.0-dev.

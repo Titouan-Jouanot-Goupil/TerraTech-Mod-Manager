@@ -28,6 +28,8 @@ public class TechRouter
 {
     // ---- tuning
     const float RetrySeconds = 60f;        // a requester asks again after this long without progress
+    const float RetrySoonSeconds = 5f;     // ...or after this long when a machine was busy or a job ended
+    const float JobGraceSeconds = 5f;      // a machine may take this long to show the requested recipe
     const float GraphRefreshSeconds = 20f; // safety rebuild of the stack graph
     const int ScoreMake = 20;              // extra hops a "machine must make it" counts as
 
@@ -62,6 +64,8 @@ public class TechRouter
         public float LastAsk = -1000f;
         public int LastAskNeed;
         public float LastSeen;
+        public bool RetrySoon;        // a need was left uncovered (machines busy) or a job ended
+        public string LastReport;     // last ask line, so identical repeats are not logged
     }
 
     class Field   // distance map for one item type
@@ -77,6 +81,7 @@ public class TechRouter
         public Requester Req;
         public ItemTypeInfo Type;
         public float Since;
+        public bool SawRecipe;   // the machine did take the recipe at some point
     }
 
     readonly FabricatorRoutingMod m_Mod;
@@ -90,7 +95,8 @@ public class TechRouter
     int m_GraphSignature = -1;
     float m_LastGraphBuild = -1000f;
     int m_LastHeartbeat = -1;
-    int m_Delivered, m_MoveFails;
+    int m_Delivered, m_MoveFails, m_RefusedReserved;
+    readonly Dictionary<string, int> m_RefusalReasons = new Dictionary<string, int>();
     float m_NextSummary;
     bool m_ShapeLogged;
 
@@ -137,11 +143,24 @@ public class TechRouter
                 foreach (KeyValuePair<ItemTypeInfo, Field> kv in m_Fields)
                     sb.Append(' ').Append(kv.Key).Append(" (missing ").Append(kv.Value.Missing).Append(", moving ").Append(kv.Value.Moving)
                       .Append(", map ").Append(kv.Value.Dist.Count).Append(')');
-                sb.Append(". Last 30s: pulled ").Append(m_Delivered).Append(", refused pulls ").Append(m_MoveFails)
-                  .Append(", machine jobs ").Append(m_Jobs.Count).Append('.');
+                sb.Append(". Last 30s: pulled ").Append(m_Delivered).Append(", refused pulls ").Append(m_MoveFails);
+                if (m_MoveFails > 0)
+                {
+                    sb.Append(" [");
+                    bool first = true;
+                    foreach (KeyValuePair<string, int> kv in m_RefusalReasons)
+                    {
+                        if (!first) sb.Append(", ");
+                        sb.Append(kv.Key).Append(" x").Append(kv.Value);
+                        first = false;
+                    }
+                    sb.Append("; reserved by the game: ").Append(m_RefusedReserved).Append(']');
+                }
+                sb.Append(", machine jobs ").Append(m_Jobs.Count).Append('.');
                 m_Mod.Log(sb.ToString());
             }
-            m_Delivered = m_MoveFails = 0;
+            m_Delivered = m_MoveFails = m_RefusedReserved = 0;
+            m_RefusalReasons.Clear();
         }
     }
 
@@ -279,7 +298,18 @@ public class TechRouter
             m_Reqs.Remove(id);
             m_Jobs.RemoveAll(delegate (Job j) { return j.Req == gone; });
         }
-        m_Jobs.RemoveAll(delegate (Job j) { return j.Machine == null || j.Machine.Recipe == null; });
+        // End jobs whose machine no longer has the recipe: it finished it, or never took it.
+        // (0.4.0-dev dropped them on the next heartbeat, maybe before the machine started.)
+        for (int i = m_Jobs.Count - 1; i >= 0; i--)
+        {
+            Job j = m_Jobs[i];
+            if (j.Machine != null && j.Machine.Recipe != null) { j.SawRecipe = true; continue; }
+            if (j.Machine != null && !j.SawRecipe && now - j.Since < JobGraceSeconds) continue;
+            m_Jobs.RemoveAt(i);
+            j.Req.RetrySoon = true;
+            if (j.Machine != null && !j.SawRecipe)
+                m_Mod.Log("job: '" + BlockName(j.Machine) + "' never took the recipe for " + j.Type + " (CanHonourRequests=" + j.Machine.CanHonourRequests + "); trying another machine.");
+        }
         m_FrozenMachines.Clear();
         foreach (Job j in m_Jobs) m_FrozenMachines.Add(j.Machine.GetInstanceID());
 
@@ -378,18 +408,29 @@ public class TechRouter
                     {
                         int c;
                         if (!r.Missing.TryGetValue(v.m_ItemType, out c) || c <= 0) continue;
-                        if (!input.CanAccept(v, nb, ModuleItemHolder.PassType.Pass).IsSuccess) { m_MoveFails++; continue; }
-                        if (input.Take(v, false, false).IsSuccess)
+                        ModuleItemHolder.AcceptResult res = input.CanAccept(v, nb, ModuleItemHolder.PassType.Pass);
+                        if (res.IsSuccess) res = input.Take(v, false, false);
+                        if (res.IsSuccess)
                         {
                             r.Missing[v.m_ItemType] = c - 1;
                             r.MissingTotal--;
                             m_Delivered++;
                         }
-                        else m_MoveFails++;
+                        else RecordRefusal(res, v, n);
                     }
                 }
             }
         }
+    }
+
+    // Why pulls fail (the game's own reason codes), and whether the game itself had reserved
+    // the item for somewhere else (TechHolders.IsItemRequested: the game's own "tags").
+    void RecordRefusal(ModuleItemHolder.AcceptResult res, Visible v, Node from)
+    {
+        m_MoveFails++;
+        string key = res.FailReason.ToString() + " from " + from.Kind;
+        int c; m_RefusalReasons.TryGetValue(key, out c); m_RefusalReasons[key] = c + 1;
+        if (m_Tech.Holders.IsItemRequested(v)) m_RefusedReserved++;
     }
 
     // ------------------------------------------------------------------ asking machines (recursion)
@@ -401,9 +442,11 @@ public class TechRouter
         {
             if (r.MissingTotal == 0) continue;
             bool grew = r.MissingTotal > r.LastAskNeed;
-            if (!grew && now - r.LastAsk < RetrySeconds) continue;
+            float wait = r.RetrySoon ? RetrySoonSeconds : RetrySeconds;
+            if (!grew && now - r.LastAsk < wait) continue;
             r.LastAsk = now;
             r.LastAskNeed = r.MissingTotal;
+            r.RetrySoon = false;
             Ask(r, now);
         }
     }
@@ -418,8 +461,9 @@ public class TechRouter
             Field f;
             if (!m_Fields.TryGetValue(kv.Key, out f)) continue;
             int available = 0;
-            ModuleItemConsume maker = null;
-            int makerScore = int.MaxValue;
+            // every machine in reach that can make it, nearest first
+            var makers = new List<KeyValuePair<int, ModuleItemConsume>>();
+            var seenMakers = new HashSet<int>();
             foreach (KeyValuePair<ModuleItemHolder.Stack, int> d in f.Dist)
             {
                 if (d.Value == 0) continue;
@@ -428,24 +472,36 @@ public class TechRouter
                 if (n.Kind != Kind.Machine || n.IsMachineOutput)
                     foreach (Visible v in d.Key.items)
                         if (v != null && v.m_ItemType == kv.Key) available++;
-                if (n.Kind == Kind.Machine && n.Machine != null && n.Machine != r.Fab && d.Value + ScoreMake < makerScore
-                    && n.Machine.ConvertsToType(kv.Key))
-                {
-                    maker = n.Machine;
-                    makerScore = d.Value + ScoreMake;
-                }
+                if (n.Kind == Kind.Machine && n.Machine != null && n.Machine != r.Fab
+                    && seenMakers.Add(n.Machine.GetInstanceID()) && n.Machine.ConvertsToType(kv.Key))
+                    makers.Add(new KeyValuePair<int, ModuleItemConsume>(d.Value + ScoreMake, n.Machine));
             }
+            makers.Sort(delegate (KeyValuePair<int, ModuleItemConsume> a, KeyValuePair<int, ModuleItemConsume> b) { return a.Key.CompareTo(b.Key); });
             bool jobAlready = m_Jobs.Exists(delegate (Job j) { return j.Req == r && j.Type == kv.Key; });
             string made = "";
-            if (available < kv.Value && maker != null && !jobAlready)
-                made = StartJob(maker, r, kv.Key, now) ? ", asked '" + BlockName(maker) + "' to make it" : ", '" + BlockName(maker) + "' is busy";
-            else if (jobAlready)
+            if (jobAlready)
                 made = ", a machine is making it";
-            report.Append(' ').Append(kv.Key).Append(" x").Append(kv.Value).Append(" (").Append(available).Append(" in reach")
-                  .Append(available < kv.Value && maker == null && !jobAlready ? ", no machine can make it" : made).Append(')');
+            else if (available < kv.Value)
+            {
+                if (makers.Count == 0) made = ", no machine can make it";
+                else
+                {
+                    ModuleItemConsume taken = null;
+                    foreach (KeyValuePair<int, ModuleItemConsume> mk in makers)
+                        if (StartJob(mk.Value, r, kv.Key, now)) { taken = mk.Value; break; }
+                    if (taken != null) made = ", asked '" + BlockName(taken) + "' to make it";
+                    else { made = ", all " + makers.Count + " machine(s) that can make it are busy"; r.RetrySoon = true; }
+                }
+            }
+            report.Append(' ').Append(kv.Key).Append(" x").Append(kv.Value).Append(" (").Append(available).Append(" in reach").Append(made).Append(')');
         }
         report.Append('.');
-        m_Mod.Log(report.ToString());
+        string line = report.ToString();
+        if (line != r.LastReport)   // re-asks every 5 s while machines are busy: only log changes
+        {
+            r.LastReport = line;
+            m_Mod.Log(line);
+        }
     }
 
     bool StartJob(ModuleItemConsume machine, Requester r, ItemTypeInfo type, float now)
