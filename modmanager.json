@@ -1,0 +1,18 @@
+{
+  "game": "TerraTech",
+  "steam_app_id": "285920",
+  "search_paths": ["%ProgramFiles(x86)%\\Steam\\steamapps\\common\\TerraTech"],
+  "game_dir": "",
+  "check_path": "TerraTechWin64.exe",
+  "mods_dir": "LocalMods",
+  "create_mods_dir": true,
+  "install_as": "folder",
+  "exclude": ["mod.json", "*.md", "src/*"],
+  "version_file": "",
+  "version_regex": "",
+  "process_names": ["TerraTechWin64"],
+  "managed_dir": "TerraTechWin64_Data\\Managed",
+  "code_references": ["mscorlib.dll", "System.dll", "System.Core.dll", "Assembly-CSharp.dll", "UnityEngine.dll", "UnityEngine.CoreModule.dll"],
+  "bundle_template": "TerraTechWin64_Data\\StreamingAssets\\population.default",
+  "csc": "%WINDIR%\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe"
+}

@@ -1,0 +1,4 @@
+# build cache (compiled DLLs and bundles, rebuilt by the manager)
+.build/
+# what is installed on this PC
+.installed.json
