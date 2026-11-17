@@ -32,6 +32,16 @@ TerraTech's own search for a fabricator's inputs fails on looped conveyor layout
 - Which game classes are "machines" (refinery = `ModuleItemConsume` too? silo = `ModuleItemHolder` with storage?), found by reflection.
 - How items are physically sent along our chosen path once Harmony is in (the game's `TechHolders.SetItemRequested(Visible, Stack nextHop)` looks like the hook).
 
-## Before building: the loop test
+## Loop test: done
 
-The player breaks the conveyor loop (or moves the starved fabricator off it) with FabricatorRefresh **OFF**, then checks whether `Recursion error in item list request search` disappears from `output_log.txt` and the circling stops. If it does, the loop is confirmed as the trigger.
+Without the loop, it still fails (requests never reach the machines, recursion error still logged), so the rewrite is needed.
+
+## Harmony may not be needed
+
+The game has public hooks for most of this (see "Public hooks for item flow" in the guide):
+
+- **freeze** = add an accept filter to the machine's `ModuleItemHolder` that only lets in what its orders still need (`SetAcceptFilterCallback`);
+- **steer** = release filters on conveyors and silos so an ordered item only leaves toward the next stack on its chosen path (`SetReleaseFilterCallback`), plus `Stack.Release(item, nextStack)` to push it along;
+- **search** = our own walk over `Stack.ConnectedStacks`, visiting each stack once.
+
+The game's own search only errored twice in a whole session, so leaving it running is cheap. Plan: build v1 with these public hooks only, and add Harmony (approved) only if the game's own passing logic fights ours.

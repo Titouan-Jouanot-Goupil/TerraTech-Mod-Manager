@@ -81,7 +81,20 @@ Worked out from member names and types, not from reading the game's code:
 - ✅ **Root cause found (log, 2026-11-17)**: the game itself logs `Recursion error in item list request search`. Stack: `ItemListRequest.BuildSearchStructure` ← `LookForItems` ← `ModuleItemConsume.UpdateItemRequests` ← `OnHeartbeat` ← `TechHolders.DoHeartbeat`. It shows up right after loading the save, with no mod involved. The fabricator's search for its inputs fails, so it never claims the chunks looping past it. ❓ Suspected trigger: the conveyor loop in the base (player is testing by breaking it).
 - ✅ Real values in that save (v0.3.0 `diag`): `HasWantedItems` and `WantedItems.Count` are **always false/0**, even on starved fabricators. That's why v0.2.0's rule never fired. `IsOperating`/`IsProducingItem` are false while waiting. `InputsRemaining.Count` is the useful signal. `TechHolders.m_RequestedItems` was **always empty (0)**, so clearing it does nothing: the item-route theory was wrong.
 - ❌ FabricatorRefresh v0.3.0 reset (dirty `ItemListRequest` + `UpdateItemRequests` on all 5 fabricators): it just re-runs the failing search (one recursion error each), and Ctrl+Shift+R **freezes the game for over a second**. Too expensive, and it doesn't fix anything. The mod is turned OFF.
+- ❌ **The conveyor loop is not the trigger** (player test, 2026-11-17, mod OFF): without the loop the machines still never got the fabricator's request, and the log still showed `Recursion error in item list request search` (twice). The game's search fails on this base whatever the layout, probably from its size or depth.
 - Next: a replacement routing system that never runs the game's search, see [routing-design.md](routing-design.md).
+
+### Public hooks for item flow (found by reflection, 2026-11-17)
+
+- `ModuleItemHolder` (every conveyor, silo, refinery, fabricator has one):
+  - `Stacks`, `GetStack(i)`, `NumStacks`;
+  - **public `SetAcceptFilterCallback(AllowAcceptItemFunc, addFirst)` and `SetReleaseFilterCallback(AllowReleaseItemFunc, addFirst)`**. Both callbacks take `bool (Visible item, Stack from, Stack to, PassType)`. These let a mod veto what a block takes or lets go of, with no Harmony.
+  - `PassType` values: `Pick, Pass, Drop, Test, External`.
+- `ModuleItemHolder.Stack`:
+  - `ConnectedStacks` (neighbour stacks, i.e. the conveyor graph), `connectedNeighbourStacks`, `myHolder`;
+  - `items`, `NumItems`, `FirstItem`, `IsFull`, `IsEmpty`;
+  - `CanAccept(item, from, PassType)`, `Take(item, ...)`, `Release(item, toStack)`, `TryTakeOnHeartbeat(item)`.
+- Block kinds: conveyors `ModuleItemConveyor` (`m_InputStacks`/`m_OutputStacks`, `FlipLoopDirection`); silos `ModuleItemStore` (`m_Capacity`, `m_SingleType`, `m_CurrentItemType`); refineries and fabricators `ModuleItemConsume` (`Recipe`, `InputsRemaining`, `AllRecipes`); also `ModuleItemProducer` (mining), `ModuleItemFilter`, `ModuleItemDispenser`, `ModuleItemHolderBeam`/`Magnet`.
 - ❓ FabricatorRefresh v0.3.0:
   - stuck = inputs still missing and (`InputsRemaining`, `WantedItems`) counts unchanged for 12 s;
   - **Ctrl+Shift+R** forces the reset (clear `m_RequestedItems`, flag each `ItemListRequest` dirty, `UpdateItemRequests()`);
