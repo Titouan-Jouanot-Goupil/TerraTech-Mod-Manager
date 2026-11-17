@@ -20,14 +20,15 @@ Game checked: Steam build on Unity **2018.4.13f1**, app id 285920 (2026-11-17).
 - **What a mod must contain**: a file whose name ends in `_bundle` (a Unity AssetBundle whose `Contents.asset` is a `ModContents`), plus optional `.dll` files. ✅ Checked by reading strings in the game's DLL: `" doesn't end with _bundle"`, `"Load AssetBundle Contents.asset failed for mod "`. The bundle is required.
 - **Code**: the game scans the mod's DLLs for a class deriving from `ModBase` (`"Multiple 'ModBase' classes found inside '{0}'"`). `ModBase` has abstract `Init()` and `DeInit()`, and virtual `EarlyInit()`, `HasEarlyInit()`, `Update()` (every frame) and `FixedUpdate()`.
 - **When**: at startup (`CheckForLocalMods`). There is also a file watcher and `RequestReloadAllMods`. ❓ Unknown whether a changed DLL hot-reloads; restart the game to be safe.
-- ❓ **Whether local mods are active in every save**: the game has `m_AutoAddModsToAuthoritativeSessions` and the `Switching mod session` log lines. The first in-game test will tell.
+- ✅ **Local mods load automatically** (tested in game 2026-11-17). The loading screen shows "loading FabricatorRefresh" at 0% for about a second, and the log shows `[Mods] Found mod in LocalMods\FabricatorRefresh. Resolved name as FabricatorRefresh` … `Finished pre-loading mod FabricatorRefresh - LOADED`.
+- ✅ `Init()`/`DeInit()` run again on each mod-session switch (menu ↔ save), so a mod must cope with being initialised several times.
 - **How to turn a mod off**: remove its folder (the manager does this).
 
 ## Logging and debugging
 
 - Log: `%USERPROFILE%\AppData\LocalLow\Payload\TerraTech\output_log.txt`, overwritten each launch.
 - Mod loading lines start with `[Mods]`. `Debug.Log` from a mod goes to the same file.
-- FabricatorRefresh logs `[FabricatorRefresh] vX loaded ...` from `Init()` and `[FabricatorRefresh] first refresh: N working fabricator(s) ...` the first time it does any work.
+- FabricatorRefresh logs `[FabricatorRefresh] vX loaded ...` from `Init()` (with which private members it found) and `[FabricatorRefresh] reset tech '...': ...` each time it unsticks a tech (the first 30 times).
 
 ## Building the asset bundle without Unity
 
@@ -39,11 +40,11 @@ Game checked: Steam build on Unity **2018.4.13f1**, app id 285920 (2026-11-17).
 
 Type trees are on. The trees for AssetBundle, MonoScript and the MonoBehaviour base fields are **copied at build time from `StreamingAssets/population.default`**, so they match the game's Unity version exactly. The ModContents fields are written by hand, and Unity matches fields by name when a type hash differs. `ModContents.Script` (type `ModBase`, not serializable) is not part of the serialized data.
 
-Status: ✅ the output parses back correctly with an independent reader (metadata size, objects, type trees) and is identical from one build to the next. ❓ Not yet loaded by the game. If it fails, the log line to look for is `Load AssetBundle failed` or `Load AssetBundle Contents.asset failed`.
+Status: ✅ **the game loads it** (tested in game 2026-11-17: `LOADED`, then `Init()` ran). It also parses back with an independent reader and is identical from one build to the next. If a later game version breaks it, look for `Load AssetBundle failed` or `Load AssetBundle Contents.asset failed` in the log.
 
 ## Traps
 
-- **Windows app control blocks freshly compiled `.exe` files** on this PC ("Une stratégie de contrôle d'application a bloqué ce fichier"). Tools are C# source loaded with `Add-Type` instead. ❓ Not yet known whether it also blocks the game from loading the mod DLL (Mono reads managed DLLs itself, so probably not).
+- **Windows app control blocks freshly compiled `.exe` files** on this PC ("Une stratégie de contrôle d'application a bloqué ce fichier"). Tools are C# source loaded with `Add-Type` instead. ✅ It does **not** stop the game from loading the mod DLL (tested in game).
 - `csc.exe` (built into Windows, `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319`) only knows **C# 5**: no `$"..."`, no `?.`, no `=>` members. It needs `/noconfig /nostdlib+` and references to the game's own `mscorlib/System/System.Core`, otherwise it fails with error CS1703 (duplicate assemblies).
 - Many useful game methods are `private`. Without Harmony, call them by reflection (`GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic)`) and check for `null` in case a game update renames them.
 
@@ -52,11 +53,19 @@ Status: ✅ the output parses back correctly with an independent reader (metadat
 - `Singleton.Manager<T>.inst`: manager instances (`ManTechs`, `ManPlayer`, `ManNetwork`, `ManMods`...). ✅ Compiles.
 - `ManTechs.CurrentTechs` (`IEnumerable<Tank>`), `ManPlayer.PlayerTeam`, `Tank.Team`, `Tank.blockman.IterateBlockComponents<T>()` (works with `foreach`), `Singleton.playerTank`. ✅ Compiles.
 - `ManNetwork.IsMultiplayer()`, `ManNetwork.IsServer`. ✅ Compiles.
-- **Fabricators** are `ModuleItemConsume`: `Recipe` (null when idle), `IsOperating`, `WantedItems`, private `UpdateItemRequests()`, which rebuilds the item requests. ✅ Found by reflection. ❓ Whether calling it on a timer fixes stuck fabricators: that is what FabricatorRefresh tests.
+- **Fabricators** are `ModuleItemConsume`: `Recipe` (null when idle), `IsOperating`, `HasWantedItems`, `InputsRemaining` (missing inputs), private `UpdateItemRequests()`. ✅ Called by reflection in game, no errors.
+
+### How items find a fabricator
+
+Worked out from member names and types, not from reading the game's code:
+
+- Each fabricator has a private `ItemListRequest m_ItemListRequest`. It caches a tree of `ItemPipe`s from the fabricator back to the item sources (`m_StructureDirty`, `BuildSearchStructure`). Public `FlagStructureAsDirty()` forces a rebuild.
+- Each tech has `Tank.Holders` (`TechHolders`) with private `Dictionary<int, Stack> m_RequestedItems`: item `Visible.ID` → next conveyor hop. The public calls are `IsItemRequested(Visible)`, `GetRequestedItemNextHop(Visible)` and `SetItemRequested(Visible, Stack)`. ❓ Presumably a tagged item follows its route and can't be claimed by another requester.
+- `TechHolders.OnBlockAddedOrRemoved` exists, which is presumably why re-adding a fabricator resets things.
 
 ## Dead ends
 
-- None tested yet.
+- ❌ **Calling `UpdateItemRequests()` on every working fabricator every 3 s** (FabricatorRefresh v0.1.0) does not unstick fabricators. Tested in game 2026-11-17: the log showed it refreshing 2 fabricators, yet orange chunks kept circling the conveyor loop past the first fabricator (wanting 0/2), while the second one (same input, 3/3) had been served. Asking again along the cached path map, with items still tagged with their old routes, changes nothing.
 
 ## Test workflow that works
 
@@ -66,4 +75,4 @@ Status: ✅ the output parses back correctly with an independent reader (metadat
 
 ## Ideas not tested yet
 
-- ❓ FabricatorRefresh in game (does the bundle load, does the refresh unstick fabricators, any frame-time cost at 3 s).
+- ❓ FabricatorRefresh v0.2.0: when a working fabricator makes no progress for 12 s, the mod clears that tech's `m_RequestedItems`, flags each working fabricator's `ItemListRequest` dirty, and calls `UpdateItemRequests()`. Look for `[FabricatorRefresh] reset tech ...` in the log. To check: whether the looping items go in afterwards, and whether a fabricator that simply has no ore available (it resets its tech every 15 s) causes any visible side effect.

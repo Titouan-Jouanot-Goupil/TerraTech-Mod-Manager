@@ -26,7 +26,7 @@ States: `ON` installed and up to date · `OFF` not installed · `OUTDATED` sourc
 
 ## Mods
 
-- **FabricatorRefresh** (`mods/FabricatorRefresh`): every 3 s, makes each fabricator with a recipe on your team's techs rebuild its item requests (`ModuleItemConsume.UpdateItemRequests`). This automates the "re-add the fabricator" workaround. It treats the symptom, not the cause.
+- **FabricatorRefresh** (`mods/FabricatorRefresh`): when a fabricator with a recipe has been waiting with no progress for 12 s, it resets that tech's item routes and the fabricators' cached conveyor paths, then makes them ask for their items again. This automates the "re-add the fabricator" workaround. It treats the symptom, not the cause.
 
 New mod: copy `mods/_template` to `mods/<ModName>`, edit `mod.json` and `src/`.
 
