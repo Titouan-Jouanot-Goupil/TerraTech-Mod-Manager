@@ -169,3 +169,10 @@ Changes in 0.6.0-dev:
   - a `machines:` census line (recipe yes/no, needs, input links) when anything changes, to see why a machine does not pull;
   - the summary shows `pulled N (forced F), stored in silos S, failed pulls M [reasons]`.
 - ❓ A wanted item stored in a silo that is not next to its requester still only leaves the silo if the game moves it.
+
+## 0.6.2-dev: silos leave alone what a machine further on wants
+
+Player's rule: "if the resource is needed by the refinery, the silo knows it and don't pull this resource". A refinery takes ore on its own, without a recipe or a request, so it never shows up as a requester, and 0.6.1-dev silos could take its ore.
+
+- Before a silo takes an item from a conveyor next to it, the mod follows that conveyor forward (direction respected; silos and machines end the search; cached until the graph is rebuilt). It asks every machine found there, through the game's own `CanAccept(item, …, PassType.Test)`, whether it would take the item now.
+- If one would, or its input is full of that same type (busy refining it), the silo leaves the item on the conveyor.

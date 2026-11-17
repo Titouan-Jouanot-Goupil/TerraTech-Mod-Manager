@@ -11,7 +11,8 @@
 //   pull      : each heartbeat, a requester force-pulls what it misses from the stacks connected
 //               to its input stacks (conveyor, silo, a machine's finished output), up to its
 //               missing count. Never from another requester's input stacks.
-//   silo pull : a silo force-pulls, from any conveyor next to it, any item no requester wants.
+//   silo pull : a silo force-pulls, from any conveyor next to it, any item no requester wants
+//               and no machine further along that conveyor would take (refineries take ore unasked).
 //   job       : if nothing in reach covers a need, a machine that can make the item is asked
 //               (MakeRecipeRequest). If it does not take the recipe, the mod starts it directly
 //               (RequestBeginCraftingRecipe); if it still does not, the mod feeds it the recipe's
@@ -111,6 +112,7 @@ public class TechRouter
     readonly List<int> m_Gone = new List<int>();
     readonly List<Visible> m_Items = new List<Visible>();
     readonly List<ItemTypeInfo> m_Types = new List<ItemTypeInfo>();
+    readonly Dictionary<ModuleItemHolder.Stack, List<ModuleItemHolder.Stack>> m_Downstream = new Dictionary<ModuleItemHolder.Stack, List<ModuleItemHolder.Stack>>();
 
     public TechRouter(FabricatorRoutingMod mod, Tank tech)
     {
@@ -209,6 +211,7 @@ public class TechRouter
         m_GraphSignature = sig;
         m_LastGraphBuild = now;
         m_Nodes.Clear();
+        m_Downstream.Clear();
         foreach (ModuleItemHolder h in m_Tech.blockman.IterateBlockComponents<ModuleItemHolder>())
         {
             if (h == null) continue;
@@ -552,12 +555,60 @@ public class TechRouter
                 if (p == null || p.myHolder == silo.Holder || !m_Nodes.TryGetValue(p, out pn) || !IsPassThrough(pn)) continue;
                 m_Items.Clear();
                 foreach (Visible v in p.items)
-                    if (v != null && v.isActive && v.m_ItemType != null && !m_Fields.ContainsKey(v.m_ItemType))
+                    if (v != null && v.isActive && v.m_ItemType != null && !m_Fields.ContainsKey(v.m_ItemType)
+                        && !WantedDownstream(p, v))
                         m_Items.Add(v);
                 foreach (Visible v in m_Items)
                     if (ForcePull(silo.Stack, v, p, pn)) m_Stored++;
             }
         }
+    }
+
+    // Is a machine further along this conveyor willing to take the item right now? A refinery
+    // takes ore on its own, without a recipe or a request, so it never shows up as a requester:
+    // ask the game itself (CanAccept with PassType.Test) on the input stacks of every machine
+    // the conveyor leads to. A machine whose input is full of that same type also counts.
+    bool WantedDownstream(ModuleItemHolder.Stack from, Visible v)
+    {
+        foreach (ModuleItemHolder.Stack input in DownstreamMachineInputs(from))
+        {
+            try
+            {
+                ModuleItemHolder.AcceptResult res = input.CanAccept(v, input, ModuleItemHolder.PassType.Test);
+                if (res.IsSuccess) return true;
+                if (res.FailReason == ModuleItemHolder.ResultCode.HolderIsFull)
+                    foreach (Visible held in input.items)
+                        if (held != null && held.m_ItemType == v.m_ItemType) return true;
+            }
+            catch (Exception e) { m_Mod.LogError("downstream test", e); return true; }
+        }
+        return false;
+    }
+
+    // Input stacks of the machines a conveyor stack leads to, following the conveyor direction
+    // (silos and machines end the search). Cached until the graph is rebuilt.
+    List<ModuleItemHolder.Stack> DownstreamMachineInputs(ModuleItemHolder.Stack start)
+    {
+        List<ModuleItemHolder.Stack> list;
+        if (m_Downstream.TryGetValue(start, out list)) return list;
+        list = new List<ModuleItemHolder.Stack>();
+        var seen = new HashSet<ModuleItemHolder.Stack>();
+        m_Queue.Clear();
+        seen.Add(start); m_Queue.Enqueue(start);
+        while (m_Queue.Count > 0)
+        {
+            Node n;
+            if (!m_Nodes.TryGetValue(m_Queue.Dequeue(), out n)) continue;
+            foreach (ModuleItemHolder.Stack o in n.Out)
+            {
+                Node on;
+                if (!seen.Add(o) || !m_Nodes.TryGetValue(o, out on)) continue;
+                if (on.Kind == Kind.Machine) { if (!on.IsMachineOutput) list.Add(o); }
+                else if (IsPassThrough(on)) m_Queue.Enqueue(o);
+            }
+        }
+        m_Downstream[start] = list;
+        return list;
     }
 
     // Take `v` into `to`. If the game's filters refuse it, take it anyway (no reservations).
