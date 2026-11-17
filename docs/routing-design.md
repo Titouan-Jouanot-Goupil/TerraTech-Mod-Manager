@@ -142,3 +142,30 @@ Changes in 0.5.0-dev:
 - **Re-ask after 5 s** (instead of 60 s) when all able machines are busy or when a job ends. Identical ask lines are not logged again.
 - **Job grace of 5 s**: a job only ends when its machine has no recipe after it showed one (finished), or never showed one within 5 s. That last case is logged as `never took the recipe … (CanHonourRequests=…)`.
 - **Refusal reasons**: the 30 s summary lists refused pulls by the game's `ResultCode` and source kind (e.g. `ReleaseFilterFail from Conveyor x3`). It also counts how many refused items the game itself had reserved (`TechHolders.IsItemRequested`, i.e. the game's own "tags"). ❓ This answers whether the game's own reservations block our pulls. The mod has no tags of its own since 0.3.0-dev.
+
+## 0.5.0-dev test (2026-11-17) → 0.6.0-dev: no reservations, forced pulls, silos
+
+What the player saw: the second fabricator and the refinery never pulled anything. The player's new rules:
+
+- no reservations at all;
+- when a wanted resource or component is next to a factory, the factory pulls it (forced);
+- when no factory wants a resource, the silos pull it (forced too).
+
+Log facts:
+
+- Refused pulls were `AcceptFilterFail from Conveyor`, meaning the receiving machine's filter said no. `reserved by the game: 0`: the game's own reservations were not the cause.
+- `GC_Refinery_223` and a `GSO_ComponentFactory_323` repeated `never took the recipe … (CanHonourRequests=True)` every 5 s. `MakeRecipeRequest` alone does not make them start.
+- Block names are per block type, not per block: several factories log as `GSO_ComponentFactory_323` (one even looked like it "asked itself").
+- Only 1 requester at first: the second fabricator never showed missing inputs, so it never pulled.
+
+Changes in 0.6.0-dev:
+
+- **No reservations**: the freeze accept filter is gone (the filters already on blocks this session just say yes). Several requesters can share a machine making the same recipe. A machine with a job for another recipe counts as busy.
+- **Forced pulls**: `CanAccept`, then `Take`. If the game refuses with `AcceptFilterFail`, `ReleaseFilterFail` or `ItemHoldBlocked`, the mod calls `Take(item, force: true)`. Only a full stack, a wrong item type or a player-held item stop a pull.
+- **Silos**: each silo force-pulls, from the conveyors that flow into it (direction respected), every item no requester is missing. A full silo or a silo holding another type is skipped silently.
+- **Jobs in 3 steps**: `MakeRecipeRequest`; after 5 s without the recipe, `RequestBeginCraftingRecipe` (+ `RequestSetRecipeRepeating(false)`); after 10 s, the mod feeds the recipe's inputs (`Recipe.m_InputItems` × batches) into the machine itself, for refineries that pick their recipe from what comes in. A job gives up after 60 s and the need is asked again.
+- **Log**:
+  - blocks are named with their position on the tech;
+  - a `machines:` census line (recipe yes/no, needs, input links) when anything changes, to see why a machine does not pull;
+  - the summary shows `pulled N (forced F), stored in silos S, failed pulls M [reasons]`.
+- ❓ A wanted item stored in a silo that is not next to its requester still only leaves the silo if the game moves it.

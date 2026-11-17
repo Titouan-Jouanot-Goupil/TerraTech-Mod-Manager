@@ -25,7 +25,7 @@ public class FabricatorRoutingMod : ModBase
     float m_NextScan;
     int m_ErrorCount;
     int m_LogCount;
-    const int MaxLogs = 200;
+    const int MaxLogs = 400;
 
     public override void Init()
     {
