@@ -12,7 +12,8 @@ Game checked: Steam build on Unity **2018.4.13f1**, app id 285920 (2026-11-17).
 |---|---|
 | Official mod support (`ManMods`, `LocalMods/` folder, Steam Workshop) | ✅ Used. Code mods are a `ModBase` subclass in a DLL next to a `<Mod>_bundle`. |
 | Official TerraTech Mod Tools (Unity 2018.4 editor project) | Not used. It needs a Unity 2018.4 install just to produce the bundle; `tools/TTBundle.cs` writes that bundle directly. |
-| Community: TTSMM (TerraTech Steam Mod Manager), 0ModManager, Harmony mods | Not used. Fine for Workshop mods, but this project needs no downloads and no Harmony. ❓ Not yet checked whether they get in the way of local mods. |
+| Community: TTSMM (TerraTech Steam Mod Manager), 0ModManager | Not used. Fine for Workshop mods; ❓ not yet checked whether they get in the way of local mods. |
+| Harmony (`0Harmony.dll`) | Not used yet. **Approved by the player (2026-11-17) for the routing rewrite**, to switch off the game's failing fabricator search. Download only from the official release, after the player OKs the download. |
 
 ## How the game loads mods
 
@@ -77,6 +78,10 @@ Worked out from member names and types, not from reading the game's code:
 
 - ❌ FabricatorRefresh v0.2.0's stuck rule (`HasWantedItems && !IsOperating`, with `InputsRemaining` unchanged for 12 s) **never fired** in game (2026-11-17): no `reset tech` line at all while items were looping. So the reset itself was not tested. At least one of those flags does not mean what its name suggests.
 - ✅ Removing and re-adding a fabricator unsticks the loop in that same save (player test, 2026-11-17). So the jam can be cleared from the tech's side.
+- ✅ **Root cause found (log, 2026-11-17)**: the game itself logs `Recursion error in item list request search`. Stack: `ItemListRequest.BuildSearchStructure` ← `LookForItems` ← `ModuleItemConsume.UpdateItemRequests` ← `OnHeartbeat` ← `TechHolders.DoHeartbeat`. It shows up right after loading the save, with no mod involved. The fabricator's search for its inputs fails, so it never claims the chunks looping past it. ❓ Suspected trigger: the conveyor loop in the base (player is testing by breaking it).
+- ✅ Real values in that save (v0.3.0 `diag`): `HasWantedItems` and `WantedItems.Count` are **always false/0**, even on starved fabricators. That's why v0.2.0's rule never fired. `IsOperating`/`IsProducingItem` are false while waiting. `InputsRemaining.Count` is the useful signal. `TechHolders.m_RequestedItems` was **always empty (0)**, so clearing it does nothing: the item-route theory was wrong.
+- ❌ FabricatorRefresh v0.3.0 reset (dirty `ItemListRequest` + `UpdateItemRequests` on all 5 fabricators): it just re-runs the failing search (one recursion error each), and Ctrl+Shift+R **freezes the game for over a second**. Too expensive, and it doesn't fix anything. The mod is turned OFF.
+- Next: a replacement routing system that never runs the game's search, see [routing-design.md](routing-design.md).
 - ❓ FabricatorRefresh v0.3.0:
   - stuck = inputs still missing and (`InputsRemaining`, `WantedItems`) counts unchanged for 12 s;
   - **Ctrl+Shift+R** forces the reset (clear `m_RequestedItems`, flag each `ItemListRequest` dirty, `UpdateItemRequests()`);
