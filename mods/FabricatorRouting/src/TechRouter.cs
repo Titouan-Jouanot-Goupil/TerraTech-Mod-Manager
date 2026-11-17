@@ -11,7 +11,7 @@
 //   pull      : each heartbeat, a requester force-pulls what it misses from the stacks connected
 //               to its input stacks (conveyor, silo, a machine's finished output), up to its
 //               missing count. Never from another requester's input stacks.
-//   silo pull : a silo force-pulls, from any conveyor next to it, any item no requester wants
+//   silo pull : a silo pulls (not forced), from any conveyor next to it, any item no requester wants
 //               and no machine further along that conveyor would take (refineries take ore unasked).
 //   job       : if nothing in reach covers a need, a machine that can make the item is asked
 //               (MakeRecipeRequest). If it does not take the recipe, the mod starts it directly
@@ -37,7 +37,8 @@ public class TechRouter
     const float JobGraceSeconds = 5f;      // a machine may take this long per step to take a recipe
     const float JobGiveUpSeconds = 60f;    // a job whose machine never took the recipe ends after this
     const float GraphRefreshSeconds = 20f; // safety rebuild of the stack graph
-    const int ScoreMake = 20;              // extra hops a "machine must make it" counts as
+    const float SiloCooldownSeconds = 60f; // a silo won't take back an item it stored this recently
+    const int ScoreMake = 20;             // extra hops a "machine must make it" counts as
 
     const BindingFlags Any = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
     static readonly FieldInfo s_InputStacks = typeof(ModuleItemConsume).GetField("m_InputStacks", Any);
@@ -101,7 +102,9 @@ public class TechRouter
     int m_GraphSignature = -1;
     float m_LastGraphBuild = -1000f;
     int m_LastHeartbeat = -1;
-    int m_Delivered, m_Stored, m_Forced, m_MoveFails;
+    int m_Delivered, m_Stored, m_Forced, m_MoveFails, m_SiloRepeats;
+    readonly Dictionary<int, float> m_StoredAt = new Dictionary<int, float>();   // item ID -> when a silo stored it
+    float m_NextStoredPrune;
     readonly Dictionary<string, int> m_RefusalReasons = new Dictionary<string, int>();
     float m_NextSummary;
     bool m_ShapeLogged;
@@ -140,7 +143,7 @@ public class TechRouter
         RefreshRequesters(now);
         RefreshFields(graphChanged);
         PullItems();
-        SiloPull();
+        SiloPull(now);
         AskWhereNeeded(now);
 
         if (now >= m_NextSummary)
@@ -155,7 +158,7 @@ public class TechRouter
                     sb.Append(' ').Append(kv.Key).Append(" (missing ").Append(kv.Value.Missing).Append(", moving ").Append(kv.Value.Moving)
                       .Append(", map ").Append(kv.Value.Dist.Count).Append(')');
                 sb.Append(". Last 30s: pulled ").Append(m_Delivered).Append(" (forced ").Append(m_Forced).Append(")")
-                  .Append(", stored in silos ").Append(m_Stored).Append(", failed pulls ").Append(m_MoveFails);
+                  .Append(", stored in silos ").Append(m_Stored).Append(" (skipped re-stores ").Append(m_SiloRepeats).Append(')').Append(", failed pulls ").Append(m_MoveFails);
                 if (m_MoveFails > 0)
                 {
                     sb.Append(" [");
@@ -171,7 +174,7 @@ public class TechRouter
                 sb.Append(", machine jobs ").Append(m_Jobs.Count).Append('.');
                 m_Mod.Log(sb.ToString());
             }
-            m_Delivered = m_Stored = m_Forced = m_MoveFails = 0;
+            m_Delivered = m_Stored = m_Forced = m_MoveFails = m_SiloRepeats = 0;
             m_RefusalReasons.Clear();
         }
     }
@@ -525,7 +528,7 @@ public class TechRouter
                     {
                         int c;
                         if (!r.Missing.TryGetValue(v.m_ItemType, out c) || c <= 0) continue;
-                        if (!ForcePull(input, v, nb, n)) continue;
+                        if (!Pull(input, v, nb, n, true)) continue;
                         r.Missing[v.m_ItemType] = c - 1;
                         r.MissingTotal--;
                         m_Delivered++;
@@ -540,10 +543,21 @@ public class TechRouter
         }
     }
 
-    // Silos keep what nobody wants: each silo force-pulls, from any conveyor next to it (facing
-    // it or just passing alongside), the items no requester is missing.
-    void SiloPull()
+    // Silos keep what nobody wants: each silo pulls, from any conveyor next to it (facing it or
+    // just passing alongside), the items no requester is missing.
+    // 0.6.3-dev, after items got stuck (589 "stored" per 30 s: the same items going round):
+    //  - never from a conveyor that receives from this same silo (what it just let out);
+    //  - never an item a silo stored in the last SiloCooldownSeconds (no ping-pong);
+    //  - not forced: a silo's own "no" is respected (forcing into a refusing silo left items stuck).
+    void SiloPull(float now)
     {
+        if (now >= m_NextStoredPrune)
+        {
+            m_NextStoredPrune = now + SiloCooldownSeconds;
+            m_Gone.Clear();
+            foreach (KeyValuePair<int, float> kv in m_StoredAt) if (now - kv.Value >= SiloCooldownSeconds) m_Gone.Add(kv.Key);
+            foreach (int id in m_Gone) m_StoredAt.Remove(id);
+        }
         foreach (Node silo in m_Nodes.Values)
         {
             if (silo.Kind != Kind.Silo) continue;
@@ -553,15 +567,30 @@ public class TechRouter
             {
                 Node pn;
                 if (p == null || p.myHolder == silo.Holder || !m_Nodes.TryGetValue(p, out pn) || !IsPassThrough(pn)) continue;
+                if (ReceivesFrom(pn, silo.Holder)) continue;
                 m_Items.Clear();
                 foreach (Visible v in p.items)
-                    if (v != null && v.isActive && v.m_ItemType != null && !m_Fields.ContainsKey(v.m_ItemType)
-                        && !WantedDownstream(p, v))
-                        m_Items.Add(v);
+                {
+                    if (v == null || !v.isActive || v.m_ItemType == null || m_Fields.ContainsKey(v.m_ItemType)) continue;
+                    float at;
+                    if (m_StoredAt.TryGetValue(v.ID, out at) && now - at < SiloCooldownSeconds) { m_SiloRepeats++; continue; }
+                    if (!WantedDownstream(p, v)) m_Items.Add(v);
+                }
                 foreach (Visible v in m_Items)
-                    if (ForcePull(silo.Stack, v, p, pn)) m_Stored++;
+                    if (Pull(silo.Stack, v, p, pn, false)) { m_Stored++; m_StoredAt[v.ID] = now; }
             }
         }
+    }
+
+    static bool ReceivesFrom(Node n, ModuleItemHolder holder)
+    {
+        foreach (ModuleItemHolder.Stack s in n.In)
+            if (s != null && s.myHolder == holder) return true;
+        List<ModuleItemHolder.Stack> ins = ConvInputs(n.Holder.Conveyor);
+        if (ins != null)
+            foreach (ModuleItemHolder.Stack s in ins)
+                if (s != null && s.myHolder == holder) return true;
+        return false;
     }
 
     // Is a machine further along this conveyor willing to take the item right now? A refinery
@@ -611,9 +640,10 @@ public class TechRouter
         return list;
     }
 
-    // Take `v` into `to`. If the game's filters refuse it, take it anyway (no reservations).
-    // Only real limits stop it: the stack is full, the item type does not fit, the player holds it.
-    bool ForcePull(ModuleItemHolder.Stack to, Visible v, ModuleItemHolder.Stack from, Node fromNode)
+    // Take `v` into `to`. For machines (force = true), if the game's filters refuse it, take it
+    // anyway (no reservations). Only real limits stop it: full stack, wrong type, player holds it,
+    // item still moving (ItemHoldBlocked: retried next heartbeat; forcing it could leave it stuck).
+    bool Pull(ModuleItemHolder.Stack to, Visible v, ModuleItemHolder.Stack from, Node fromNode, bool force)
     {
         ModuleItemHolder.AcceptResult res = to.CanAccept(v, from, ModuleItemHolder.PassType.Pass);
         if (res.IsSuccess)
@@ -621,15 +651,14 @@ public class TechRouter
             res = to.Take(v, false, false);
             if (res.IsSuccess) return true;
         }
-        if (Forceable(res.FailReason))
+        if (force && Forceable(res.FailReason))
         {
             ModuleItemHolder.AcceptResult forced = to.Take(v, true, false);
             if (forced.IsSuccess) { m_Forced++; return true; }
             res = forced;
         }
-        if (to.myHolder != null && to.myHolder.ItemStore != null &&
-            (res.FailReason == ModuleItemHolder.ResultCode.HolderIsFull || res.FailReason == ModuleItemHolder.ResultCode.IncompatibleItemType))
-            return false;   // a full or other-type silo is normal, not worth reporting
+        if (to.myHolder != null && to.myHolder.ItemStore != null)
+            return false;   // a silo saying no (full, other type, its own filter) is normal, not worth reporting
         RecordRefusal(res, fromNode);
         return false;
     }
@@ -637,8 +666,7 @@ public class TechRouter
     static bool Forceable(ModuleItemHolder.ResultCode code)
     {
         return code == ModuleItemHolder.ResultCode.AcceptFilterFail
-            || code == ModuleItemHolder.ResultCode.ReleaseFilterFail
-            || code == ModuleItemHolder.ResultCode.ItemHoldBlocked;
+            || code == ModuleItemHolder.ResultCode.ReleaseFilterFail;
     }
 
     void RecordRefusal(ModuleItemHolder.AcceptResult res, Node from)

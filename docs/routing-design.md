@@ -176,3 +176,16 @@ Player's rule: "if the resource is needed by the refinery, the silo knows it and
 
 - Before a silo takes an item from a conveyor next to it, the mod follows that conveyor forward (direction respected; silos and machines end the search; cached until the graph is rebuilt). It asks every machine found there, through the game's own `CanAccept(item, …, PassType.Test)`, whether it would take the item now.
 - If one would, or its input is full of that same type (busy refining it), the silo leaves the item on the conveyor.
+
+## 0.6.2-dev test (2026-11-17) → 0.6.3-dev: items stuck next to silos
+
+What the player saw: sometimes items are stuck and don't follow the conveyor flow.
+
+Log facts: per 30 s, `stored in silos 507–626` and `forced 418–484`, but machines `pulled 4–7`. The base has far fewer loose items than that, so silos were taking the same items again and again. A silo lets an item out onto the conveyor next to it, then grabs it straight back. Forcing items into a silo that refused them (its own filter) can also leave them half-moved.
+
+Changes in 0.6.3-dev:
+
+- A silo **never pulls from a conveyor that receives from that same silo** (what it just let out).
+- A silo **won't take an item stored by a silo in the last 60 s** (by item ID). The summary counts these as `skipped re-stores`.
+- **Silo pulls are no longer forced**: a silo's own "no" is respected. Machines still force-pull.
+- **`ItemHoldBlocked` is no longer forced** for anyone: the item is still moving, so it is tried again next heartbeat.
