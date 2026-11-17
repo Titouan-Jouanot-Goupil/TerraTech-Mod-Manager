@@ -44,4 +44,28 @@ The game has public hooks for most of this (see "Public hooks for item flow" in 
 - **steer** = release filters on conveyors and silos so an ordered item only leaves toward the next stack on its chosen path (`SetReleaseFilterCallback`), plus `Stack.Release(item, nextStack)` to push it along;
 - **search** = our own walk over `Stack.ConnectedStacks`, visiting each stack once.
 
-The game's own search only errored twice in a whole session, so leaving it running is cheap. Plan: build v1 with these public hooks only, and add Harmony (approved) only if the game's own passing logic fights ours.
+The game's own search only errored twice in a whole session, so leaving it running is cheap. Plan: the development build uses these public hooks only, and add Harmony (approved) only if the game's own passing logic fights ours.
+
+## Development build 0.1.0-dev (mods/FabricatorRouting)
+
+Built 2026-11-17, **not tested in game yet**. FabricatorRefresh stays OFF while this one is ON.
+
+What it does, per tech of the player's team, on each tech heartbeat:
+
+- **Requesters**: every `ModuleItemConsume` with a recipe and `InputsRemaining`. Missing = remaining − items already in its input stacks − items claimed for it − items owed by machine jobs.
+- **Ask**: once when a need appears or grows, then again only after **60 s** without delivery. It walks the stack graph breadth-first from the requester's input stacks, visiting **each stack once**. Conveyors and other holders are walked through; silos and machines are end points.
+- **Score** (lower is easier): hops + 0 conveyor, +1 machine output or other holder, +3 silo, **+20 a machine must make it** (`ConvertsToType`).
+- **Claim** the best concrete items. If only a machine can make it, give the machine a job with `MakeRecipeRequest`. It then has its own recipe and missing inputs, so it becomes a requester and asks the same way (**recursion**). When it outputs the item, the item is claimed for the original requester.
+- **Move**: each heartbeat, a claimed item is `Take`n by the neighbour stack one hop closer to its requester. If it can't move for 15 s, the claim is dropped and the next ask finds it again.
+- **Filters** (public `SetAccept/ReleaseFilterCallback`, added once per block):
+  - a claimed item may only leave toward its requester;
+  - a machine with a job only accepts inputs its recipe still misses, and keeps its unclaimed output;
+  - a silo keeps unclaimed items some requester is still missing.
+- **Log**: `[FabricatorRouting] ask: ...`, `job: ...`, and a 30 s summary per tech (`... delivered N ..., M refused move(s)`), capped at 200 lines per session.
+
+Not done yet, versus the design above:
+
+- Freezing applies only to machines with a job and to silos, **not to every refinery in the tree**.
+- A machine busy with another recipe is skipped, not queued, so there is no adding up of counts across fabricators on one machine.
+- The score weights are guesses.
+- ❓ Whether `Stack.Take` moves items properly between conveyor stacks (direction, animation). The summary's "refused move(s)" count tells.
