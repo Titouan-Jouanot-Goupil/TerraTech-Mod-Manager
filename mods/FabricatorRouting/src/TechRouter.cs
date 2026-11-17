@@ -11,7 +11,7 @@
 //   pull      : each heartbeat, a requester force-pulls what it misses from the stacks connected
 //               to its input stacks (conveyor, silo, a machine's finished output), up to its
 //               missing count. Never from another requester's input stacks.
-//   silo pull : a silo force-pulls, from the conveyors flowing into it, any item no requester wants.
+//   silo pull : a silo force-pulls, from any conveyor next to it, any item no requester wants.
 //   job       : if nothing in reach covers a need, a machine that can make the item is asked
 //               (MakeRecipeRequest). If it does not take the recipe, the mod starts it directly
 //               (RequestBeginCraftingRecipe); if it still does not, the mod feeds it the recipe's
@@ -537,17 +537,19 @@ public class TechRouter
         }
     }
 
-    // Silos keep what nobody wants: each silo force-pulls, from the conveyors flowing into it,
-    // the items no requester is missing.
+    // Silos keep what nobody wants: each silo force-pulls, from any conveyor next to it (facing
+    // it or just passing alongside), the items no requester is missing.
     void SiloPull()
     {
         foreach (Node silo in m_Nodes.Values)
         {
             if (silo.Kind != Kind.Silo) continue;
-            foreach (ModuleItemHolder.Stack p in silo.In)
+            ModuleItemHolder.Stack[] nbs = silo.Stack.connectedNeighbourStacks;
+            if (nbs == null) continue;
+            foreach (ModuleItemHolder.Stack p in nbs)
             {
                 Node pn;
-                if (!m_Nodes.TryGetValue(p, out pn) || !IsPassThrough(pn)) continue;
+                if (p == null || p.myHolder == silo.Holder || !m_Nodes.TryGetValue(p, out pn) || !IsPassThrough(pn)) continue;
                 m_Items.Clear();
                 foreach (Visible v in p.items)
                     if (v != null && v.isActive && v.m_ItemType != null && !m_Fields.ContainsKey(v.m_ItemType))

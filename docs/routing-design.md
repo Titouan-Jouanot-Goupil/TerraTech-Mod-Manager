@@ -162,7 +162,7 @@ Changes in 0.6.0-dev:
 
 - **No reservations**: the freeze accept filter is gone (the filters already on blocks this session just say yes). Several requesters can share a machine making the same recipe. A machine with a job for another recipe counts as busy.
 - **Forced pulls**: `CanAccept`, then `Take`. If the game refuses with `AcceptFilterFail`, `ReleaseFilterFail` or `ItemHoldBlocked`, the mod calls `Take(item, force: true)`. Only a full stack, a wrong item type or a player-held item stop a pull.
-- **Silos**: each silo force-pulls, from the conveyors that flow into it (direction respected), every item no requester is missing. A full silo or a silo holding another type is skipped silently.
+- **Silos**: each silo force-pulls, from any conveyor next to it, every item no requester is missing. In 0.6.0-dev only conveyors facing the silo counted; since 0.6.1-dev (player: "if a resource is not needed and passes aside from a silo, it should pull it") a conveyor passing alongside counts too. A full silo or a silo holding another type is skipped silently.
 - **Jobs in 3 steps**: `MakeRecipeRequest`; after 5 s without the recipe, `RequestBeginCraftingRecipe` (+ `RequestSetRecipeRepeating(false)`); after 10 s, the mod feeds the recipe's inputs (`Recipe.m_InputItems` × batches) into the machine itself, for refineries that pick their recipe from what comes in. A job gives up after 60 s and the need is asked again.
 - **Log**:
   - blocks are named with their position on the tech;
