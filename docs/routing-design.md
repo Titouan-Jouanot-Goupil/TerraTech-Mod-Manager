@@ -107,3 +107,19 @@ Log facts:
 - **Machines (recursion)** stay. If the items in reach don't cover a need, the nearest machine that `ConvertsToType` gets `MakeRecipeRequest` (busy machines are skipped). A machine with a job accepts only its recipe's missing inputs.
 - **Direction rule**: into a conveyor only from its `m_InputStacks`; out of a conveyor anywhere except its `m_InputStacks`; everything else is allowed.
 - **Log**: `graph: N stacks, M one-way connections`, `ask: … (k in reach, asked 'X' to make it | no machine can make it)`, and a 30 s summary per type (missing, moving, map size) with delivered, pushed, sent-from-sources and refused moves.
+
+## 0.3.0-dev test (2026-11-17) → 0.4.0-dev: dumb items, machines pull
+
+What the player saw: "almost" working, but some items moved **backwards**, against the conveyor direction. That came from the mod pushing items along its own route map (junction pushes, stall pushes, sending from silos).
+
+**Player rule: items are not smart.** They only follow the conveyor route, moved by the game. When a machine or fabricator is next to the conveyor, **the machine pulls** the item; the conveyor never pushes.
+
+0.4.0-dev:
+
+- **The mod never moves or steers an item along conveyors.** There's no release filter on new blocks, and the old one now always allows.
+- **Pull**: each heartbeat, a requester (fabricator or machine with a recipe and missing inputs) looks at every stack directly connected to its input stacks (a conveyor, a silo, another machine's finished output). It `Take`s items of the types it misses, up to its missing count. It never takes from another requester's input stacks.
+- **Kept**:
+  - the asks, which use the one-way route map to count items in reach and to pick the nearest machine that can make a missing item (`MakeRecipeRequest`, the recursion);
+  - the accept filter: a machine with a job only takes its recipe's missing inputs.
+- **Dropped**: silos and machine outputs sending items out. A silo's items only reach a requester if the game moves them, or if the silo sits right next to the requester.
+- **Log**: the 30 s summary shows `pulled N, refused pulls M` per tech, with missing, moving and map size per type.

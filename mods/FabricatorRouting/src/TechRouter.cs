@@ -1,25 +1,22 @@
 // One router per tech. Design: docs/routing-design.md.
 //
-// No item belongs to anyone (0.3.0-dev). The player asked to drop the "tag" idea of
-// 0.1/0.2-dev, where a claimed item was reserved for one requester and silos held items.
-// Instead, for each item type that some requester still misses, we keep a distance map:
-// how many one-way hops from each stack to the nearest requester still missing that type.
+// Items are dumb (0.4.0-dev, player's rule): they only follow the conveyors, moved by the
+// game itself. The mod never pushes or steers an item. Instead, a requester PULLS what it
+// misses from the stacks directly connected to its input stacks. (0.3.0-dev pushed items
+// along its own route map, and some went backwards against the conveyor direction.)
+// No item belongs to anyone either (no tags, since 0.3.0-dev).
 //
 //   requester : a ModuleItemConsume (fabricator, refinery...) with a recipe and missing inputs.
-//   junction  : an item of a demanded type may only leave toward a stack closer to such a
-//               requester, if one of the stack's exits is closer (straight conveyors are never blocked).
-//   last hop  : an item next to a requester that misses its type is pushed in (the game's own
-//               failing search never does this step).
-//   sources   : silos and finished machine outputs push an item out only while fewer items of
-//               that type are already moving on the conveyors than requesters miss (counting, not tagging).
-//   job       : if the conveyors and silos can't cover a need, a machine that can make the item
+//   pull      : each heartbeat, a requester takes items of a type it misses from any stack
+//               connected to one of its input stacks (conveyor, silo, a machine's finished
+//               output), up to its missing count. Never from another requester's input stacks.
+//   job       : if nothing in reach can cover a need, the nearest machine that can make the item
 //               is asked to (MakeRecipeRequest). It then has its own missing inputs and becomes a
 //               requester itself: the recursion. A machine with a job only accepts its recipe's inputs.
 //
-// Graph: Stack.connectedNeighbourStacks, made one-way with the conveyors' m_InputStacks
-// (where a conveyor receives from). In game, m_OutputStacks was always empty (0.2.0-dev log),
-// so: an item on a conveyor can go to any neighbour except the ones it receives from.
-// Each stack is visited once per distance map, so loops are harmless.
+// The one-way route map (distance per demanded type) is now only used by the asks: to count
+// what is in reach and to pick the nearest machine. Graph: Stack.connectedNeighbourStacks,
+// made one-way with the conveyors' m_InputStacks (m_OutputStacks is always empty in game).
 
 using System;
 using System.Collections.Generic;
@@ -33,7 +30,6 @@ public class TechRouter
     const float RetrySeconds = 60f;        // a requester asks again after this long without progress
     const float GraphRefreshSeconds = 20f; // safety rebuild of the stack graph
     const int ScoreMake = 20;              // extra hops a "machine must make it" counts as
-    const int PushStalledBeats = 2;        // push an item ourselves after it sat this many heartbeats at a junction
 
     const BindingFlags Any = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
     static readonly FieldInfo s_InputStacks = typeof(ModuleItemConsume).GetField("m_InputStacks", Any);
@@ -91,11 +87,10 @@ public class TechRouter
     readonly Dictionary<ModuleItemHolder.Stack, Requester> m_InputOwner = new Dictionary<ModuleItemHolder.Stack, Requester>();
     readonly List<Job> m_Jobs = new List<Job>();
     readonly HashSet<int> m_FrozenMachines = new HashSet<int>();
-    readonly Dictionary<int, KeyValuePair<ModuleItemHolder.Stack, int>> m_Stall = new Dictionary<int, KeyValuePair<ModuleItemHolder.Stack, int>>(); // item ID -> (stack, beats)
     int m_GraphSignature = -1;
     float m_LastGraphBuild = -1000f;
     int m_LastHeartbeat = -1;
-    int m_Delivered, m_Pushed, m_SourcePushes, m_MoveFails;
+    int m_Delivered, m_MoveFails;
     float m_NextSummary;
     bool m_ShapeLogged;
 
@@ -103,7 +98,6 @@ public class TechRouter
     readonly Queue<ModuleItemHolder.Stack> m_Queue = new Queue<ModuleItemHolder.Stack>();
     readonly List<int> m_Gone = new List<int>();
     readonly List<Visible> m_Items = new List<Visible>();
-    readonly HashSet<int> m_SeenItems = new HashSet<int>();
 
     public TechRouter(FabricatorRoutingMod mod, Tank tech)
     {
@@ -116,7 +110,7 @@ public class TechRouter
     public void Shutdown()
     {
         m_Reqs.Clear(); m_Fields.Clear(); m_InputOwner.Clear(); m_Jobs.Clear();
-        m_FrozenMachines.Clear(); m_Stall.Clear(); m_Nodes.Clear();
+        m_FrozenMachines.Clear(); m_Nodes.Clear();
     }
 
     // ------------------------------------------------------------------ main loop
@@ -130,7 +124,7 @@ public class TechRouter
         bool graphChanged = RefreshGraph(now);
         RefreshRequesters(now);
         RefreshFields(graphChanged);
-        FlowItems();
+        PullItems();
         AskWhereNeeded(now);
 
         if (now >= m_NextSummary)
@@ -143,12 +137,11 @@ public class TechRouter
                 foreach (KeyValuePair<ItemTypeInfo, Field> kv in m_Fields)
                     sb.Append(' ').Append(kv.Key).Append(" (missing ").Append(kv.Value.Missing).Append(", moving ").Append(kv.Value.Moving)
                       .Append(", map ").Append(kv.Value.Dist.Count).Append(')');
-                sb.Append(". Last 30s: delivered ").Append(m_Delivered).Append(", pushed ").Append(m_Pushed)
-                  .Append(", sent from silos/machines ").Append(m_SourcePushes).Append(", refused moves ").Append(m_MoveFails)
+                sb.Append(". Last 30s: pulled ").Append(m_Delivered).Append(", refused pulls ").Append(m_MoveFails)
                   .Append(", machine jobs ").Append(m_Jobs.Count).Append('.');
                 m_Mod.Log(sb.ToString());
             }
-            m_Delivered = m_Pushed = m_SourcePushes = m_MoveFails = 0;
+            m_Delivered = m_MoveFails = 0;
         }
     }
 
@@ -226,8 +219,9 @@ public class TechRouter
     static void AddFilters(ModuleItemHolder h)
     {
         if (!s_FilteredHolders.Add(h.GetInstanceID())) return;
+        // accept filter only: machines with a job take only their recipe's inputs.
+        // No release filter since 0.4.0-dev: items follow the conveyors untouched.
         h.SetAcceptFilterCallback(FabricatorRoutingMod.AcceptFilter, true);
-        h.SetReleaseFilterCallback(FabricatorRoutingMod.ReleaseFilter, true);
     }
 
     static ModuleItemHolder.Stack OutputStack(ModuleItemConsume m)
@@ -354,91 +348,48 @@ public class TechRouter
         }
     }
 
-    // ------------------------------------------------------------------ moving items
-    void FlowItems()
+    // ------------------------------------------------------------------ pulling items
+    // Each requester takes what it misses from the stacks directly connected to its input
+    // stacks. Items are never moved anywhere else by the mod.
+    void PullItems()
     {
-        m_SeenItems.Clear();
-        foreach (KeyValuePair<ItemTypeInfo, Field> kv in m_Fields)
+        foreach (Requester r in m_Reqs.Values)
         {
-            ItemTypeInfo type = kv.Key;
-            Field f = kv.Value;
-            int sourceBudget = f.Missing - f.Moving;   // how many more may leave silos/machines
-            foreach (KeyValuePair<ModuleItemHolder.Stack, int> d in f.Dist)
+            if (r.MissingTotal <= 0) continue;
+            foreach (ModuleItemHolder.Stack input in r.Inputs)
             {
-                if (d.Value == 0) continue; // already in a requester's input
-                Node n;
-                if (!m_Nodes.TryGetValue(d.Key, out n)) continue;
-                bool source = n.Kind == Kind.Silo || (n.Kind == Kind.Machine && n.IsMachineOutput);
-                if (!source && !IsPassThrough(n)) continue;
-                m_Items.Clear();
-                foreach (Visible v in d.Key.items)
-                    if (v != null && v.isActive && v.m_ItemType == type) m_Items.Add(v);
-                foreach (Visible v in m_Items)
+                ModuleItemHolder.Stack[] nbs = input.connectedNeighbourStacks;
+                if (nbs == null) continue;
+                foreach (ModuleItemHolder.Stack nb in nbs)
                 {
-                    m_SeenItems.Add(v.ID);
-                    ModuleItemHolder.Stack next = BestExit(f, n, d.Value, v);
-                    if (next == null) continue;
-                    bool lastHop = f.Dist[next] == 0;
-                    if (source)
+                    if (nb == null || nb.myHolder == r.Holder || m_InputOwner.ContainsKey(nb)) continue;
+                    Node n;
+                    if (!m_Nodes.TryGetValue(nb, out n)) continue;
+                    // a machine's inputs are not a source; its finished output is
+                    if (n.Kind == Kind.Machine && !n.IsMachineOutput) continue;
+                    m_Items.Clear();
+                    foreach (Visible v in nb.items)
                     {
-                        if (sourceBudget <= 0) break;
-                        if (TryMove(v, next)) { sourceBudget--; m_SourcePushes++; if (lastHop) m_Delivered++; }
-                        continue;
+                        int c;
+                        if (v != null && v.isActive && v.m_ItemType != null && r.Missing.TryGetValue(v.m_ItemType, out c) && c > 0)
+                            m_Items.Add(v);
                     }
-                    if (lastHop)
+                    foreach (Visible v in m_Items)
                     {
-                        if (TryMove(v, next)) { m_Delivered++; Requester r; if (m_InputOwner.TryGetValue(next, out r)) Consume(r, type); }
-                        continue;
+                        int c;
+                        if (!r.Missing.TryGetValue(v.m_ItemType, out c) || c <= 0) continue;
+                        if (!input.CanAccept(v, nb, ModuleItemHolder.PassType.Pass).IsSuccess) { m_MoveFails++; continue; }
+                        if (input.Take(v, false, false).IsSuccess)
+                        {
+                            r.Missing[v.m_ItemType] = c - 1;
+                            r.MissingTotal--;
+                            m_Delivered++;
+                        }
+                        else m_MoveFails++;
                     }
-                    if (n.Out.Count > 1 && StalledBeats(v, d.Key) >= PushStalledBeats && TryMove(v, next))
-                        m_Pushed++;
                 }
             }
         }
-        // forget stall counters of items no longer seen
-        m_Gone.Clear();
-        foreach (int id in m_Stall.Keys) if (!m_SeenItems.Contains(id)) m_Gone.Add(id);
-        foreach (int id in m_Gone) m_Stall.Remove(id);
-    }
-
-    // Exit of `n` that is closest to a requester missing this type and can take the item now.
-    ModuleItemHolder.Stack BestExit(Field f, Node n, int d, Visible v)
-    {
-        ModuleItemHolder.Stack best = null;
-        int bestD = d;
-        foreach (ModuleItemHolder.Stack nb in n.Out)
-        {
-            int nd;
-            if (!f.Dist.TryGetValue(nb, out nd) || nd >= bestD) continue;
-            Node nn;
-            bool ok = nd == 0 || (m_Nodes.TryGetValue(nb, out nn) && IsPassThrough(nn));
-            if (!ok) continue;
-            if (!nb.CanAccept(v, n.Stack, ModuleItemHolder.PassType.Pass).IsSuccess) continue;
-            best = nb; bestD = nd;
-        }
-        return best;
-    }
-
-    bool TryMove(Visible v, ModuleItemHolder.Stack next)
-    {
-        if (next.Take(v, false, false).IsSuccess) { m_Stall.Remove(v.ID); return true; }
-        m_MoveFails++;
-        return false;
-    }
-
-    int StalledBeats(Visible v, ModuleItemHolder.Stack s)
-    {
-        KeyValuePair<ModuleItemHolder.Stack, int> st;
-        int beats = m_Stall.TryGetValue(v.ID, out st) && st.Key == s ? st.Value + 1 : 0;
-        m_Stall[v.ID] = new KeyValuePair<ModuleItemHolder.Stack, int>(s, beats);
-        return beats;
-    }
-
-    // A delivery lowers that requester's need for the rest of this heartbeat.
-    static void Consume(Requester r, ItemTypeInfo type)
-    {
-        int c;
-        if (r.Missing.TryGetValue(type, out c)) r.Missing[type] = c - 1;
     }
 
     // ------------------------------------------------------------------ asking machines (recursion)
@@ -525,25 +476,10 @@ public class TechRouter
         return remaining != null && item.m_ItemType != null && remaining.Contains(item.m_ItemType);
     }
 
-    // At a junction, an item of a demanded type may only leave toward a closer stack, when
-    // one of the exits is closer. Straight conveyors and everything else are never blocked.
+    // Items follow the conveyors as the game moves them: the mod never blocks a release.
+    // (Kept so filters registered by earlier builds in this game session stay harmless.)
     public bool AllowRelease(Visible item, ModuleItemHolder.Stack from, ModuleItemHolder.Stack to, ModuleItemHolder.PassType pass)
     {
-        if (item == null || to == null || item.m_ItemType == null) return true;
-        if (pass != ModuleItemHolder.PassType.Pass && pass != ModuleItemHolder.PassType.Test) return true;
-        if (to.myHolder == from.myHolder) return true;
-        Field f;
-        if (!m_Fields.TryGetValue(item.m_ItemType, out f)) return true;
-        int df, dt;
-        if (!f.Dist.TryGetValue(from, out df)) return true;
-        if (f.Dist.TryGetValue(to, out dt) && dt < df) return true;
-        Node n;
-        if (!m_Nodes.TryGetValue(from, out n) || !IsPassThrough(n)) return true;
-        foreach (ModuleItemHolder.Stack nb in n.Out)
-        {
-            int nd;
-            if (nb != to && f.Dist.TryGetValue(nb, out nd) && nd < df) return false; // a better exit exists
-        }
         return true;
     }
 
