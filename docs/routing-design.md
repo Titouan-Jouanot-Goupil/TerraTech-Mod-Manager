@@ -228,3 +228,20 @@ Changes:
 - **The search refresh is now a last resort**: only when that nudge could place no order and nothing missing is being made. At most once per 5 min per machine, and once per 30 s for the whole tech. The log says `search refreshed (last resort)`.
 - The stall check no longer builds a string per machine every heartbeat (it uses an int fingerprint).
 - ❓ To check in game: spikes gone, and the last component still gets made (1.0.0 credited the fix to the nudge; if it was the refresh that mattered, the last resort should still cover it).
+
+## 1.0.1-dev test (2026-11-19) → 1.0.2-dev: measuring the spikes
+
+What the player saw: still regular lag spikes, especially when asking a fabricator for a new block.
+
+Log facts (one session):
+
+- `Recursion error in item list request search` ×8, but only **1** search refresh by the mod, and 4 nudges.
+- The stack is always the game's own heartbeat: `TechHolders.DoHeartbeat → ModuleItemConsume.OnHeartbeat → UpdateItemRequests → LookForItems → BuildSearchStructure`. The game rebuilds a machine's search whenever its request changes: a new block asked in a fabricator, or a factory taking an order (from the game or from a nudge's `MakeRecipeRequest`).
+- Reading: the spikes most likely come from the game's own failing search, not from the mod's code. The mod adds some through its orders.
+
+1.0.2-dev adds a **spike detector**, with no behaviour change:
+
+- Every frame over 100 ms (after the first 20 s) is logged as `lag spike: frame took N ms; mod used M ms; game search failures around it: K`, up to 60 lines.
+- `mod used` is the mod's own `Update` time (Stopwatch). Search failures are counted from `Application.logMessageReceived`, in the same frame or the one before.
+
+If the spikes match game search failures and the mod's time is small, the fix is in the game's search. That means Harmony: skip or cap `BuildSearchStructure` and let the mod's force-pull and orders do the delivery. Harmony is approved, but ask before downloading 0Harmony.dll.
