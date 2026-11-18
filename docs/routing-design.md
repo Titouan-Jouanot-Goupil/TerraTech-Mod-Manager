@@ -189,3 +189,11 @@ Changes in 0.6.3-dev:
 - A silo **won't take an item stored by a silo in the last 60 s** (by item ID). The summary counts these as `skipped re-stores`.
 - **Silo pulls are no longer forced**: a silo's own "no" is respected. Machines still force-pull.
 - **`ItemHoldBlocked` is no longer forced** for anyone: the item is still moving, so it is tried again next heartbeat.
+
+## 0.6.3-dev test (2026-11-18) → 0.7.0-dev: back to the game's workflow
+
+What the player saw: it worked a little, but the refinery stopped after some steps. Player's decision: remove every modification, keep only one rule, and let the game do the rest.
+
+- **Kept**: a machine (fabricator, component factory, refinery...) that has a recipe and misses inputs force-pulls those items from the conveyors directly connected to its input stacks, up to its missing count. If the game's filters refuse, `Take(item, force: true)`. A full stack, a wrong type or a player-held item still stop a pull; an item still moving (`ItemHoldBlocked`) is tried again next heartbeat.
+- **Removed**: jobs and recursion (`MakeRecipeRequest`, `RequestBeginCraftingRecipe`, feeding), silo pulls, the route map, the freeze/accept filter, the census. Machines, silos and recipes are left to the game.
+- **Log**: one line per 30 s, only when something happened: `pulled N (forced F), failed M [reasons]`.

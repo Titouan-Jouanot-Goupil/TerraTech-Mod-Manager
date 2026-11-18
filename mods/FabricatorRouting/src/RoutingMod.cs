@@ -1,7 +1,7 @@
-// FabricatorRouting (development build): our own routing for fabricator inputs, replacing
-// the game's search that fails on big bases ("Recursion error in item list request search").
-// Design: docs/routing-design.md. No Harmony: only public game hooks
-// (ModuleItemHolder accept/release filters, Stack graph, Stack.Take, MakeRecipeRequest).
+// FabricatorRouting (development build): helps the game's own item routing, whose search fails
+// on big bases ("Recursion error in item list request search"). Since 0.7.0-dev the only thing
+// it does: machines missing inputs force-pull them from the conveyors next to them.
+// Design: docs/routing-design.md. No Harmony: only public game hooks (Stack.CanAccept/Take).
 // C# 5 only (the compiler built into Windows): no $"", no ?., no => members.
 
 using System;
