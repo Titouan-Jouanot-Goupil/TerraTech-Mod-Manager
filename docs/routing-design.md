@@ -197,3 +197,17 @@ What the player saw: it worked a little, but the refinery stopped after some ste
 - **Kept**: a machine (fabricator, component factory, refinery...) that has a recipe and misses inputs force-pulls those items from the conveyors directly connected to its input stacks, up to its missing count. If the game's filters refuse, `Take(item, force: true)`. A full stack, a wrong type or a player-held item still stop a pull; an item still moving (`ItemHoldBlocked`) is tried again next heartbeat.
 - **Removed**: jobs and recursion (`MakeRecipeRequest`, `RequestBeginCraftingRecipe`, feeding), silo pulls, the route map, the freeze/accept filter, the census. Machines, silos and recipes are left to the game.
 - **Log**: one line per 30 s, only when something happened: `pulled N (forced F), failed M [reasons]`.
+
+## 0.7.0-dev test (2026-11-19) → 0.7.1-dev: the last component
+
+What the player saw: "almost perfect". Routing and pulling work, nothing is skipped. But for a block needing several components, the first 4 get made and the last one never does. Log: pulls fine (`failed 0`), `Recursion error in item list request search` still there.
+
+Reading: the pull is not the problem. No factory is asked to make the last component, because the game's own search (the one that fails) decides what to ask.
+
+Change in 0.7.1-dev: a **nudge** for a machine stuck on the same missing inputs for 20 s, at most once per 60 s per machine:
+
+1. its `ItemListRequest.FlagStructureAsDirty()`, so the game rebuilds its search on its next heartbeat (one machine at a time; the all-machines reset of FabricatorRefresh 0.3 froze the game);
+2. for each missing type that no machine on the tech is making (`Recipe.m_OutputItems`), `MakeRecipeRequest` on the first idle machine that `ConvertsToType` it and `CanAcceptRecipeRequest`.
+
+Log: `nudge: 'X' at (x,y,z) stuck missing Chunk N (asked 'Y' at (…)) / (being made) / (no idle machine can make it); search refreshed.`
+❓ To check: does the factory take the order (0.5 showed some ignore `MakeRecipeRequest`), and does the dirty search cause a visible hitch?
