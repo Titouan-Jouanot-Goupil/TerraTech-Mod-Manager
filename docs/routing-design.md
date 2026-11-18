@@ -211,3 +211,9 @@ Change in 0.7.1-dev: a **nudge** for a machine stuck on the same missing inputs 
 
 Log: `nudge: 'X' at (x,y,z) stuck missing Chunk N (asked 'Y' at (…)) / (being made) / (no idle machine can make it); search refreshed.`
 ❓ To check: does the factory take the order (0.5 showed some ignore `MakeRecipeRequest`), and does the dirty search cause a visible hitch?
+
+## 0.7.1-dev test (2026-11-19) → 1.0.0 release
+
+The player tested 0.7.1-dev, including a stress test: "it worked perfectly well". Released as **1.0.0**, with the same code as 0.7.1-dev: machines force-pull from adjacent conveyors, and stalled machines are nudged.
+
+Known problem in 1.0.0: regular huge lag spikes. Log: 71 nudges and 35 `Recursion error in item list request search` in about 25 minutes, each error right after a nudge's search refresh.

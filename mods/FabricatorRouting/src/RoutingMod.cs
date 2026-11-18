@@ -1,4 +1,4 @@
-// FabricatorRouting (development build): helps the game's own item routing, whose search fails
+// FabricatorRouting 1.0.0: helps the game's own item routing, whose search fails
 // on big bases ("Recursion error in item list request search"). Since 0.7.0-dev the only thing
 // it does: machines missing inputs force-pull them from the conveyors next to them.
 // Design: docs/routing-design.md. No Harmony: only public game hooks (Stack.CanAccept/Take).
@@ -30,7 +30,7 @@ public class FabricatorRoutingMod : ModBase
     public override void Init()
     {
         Current = this;
-        Debug.Log(Tag + "v" + Version + " loaded (development build).");
+        Debug.Log(Tag + "v" + Version + " loaded (release).");
     }
 
     public override void DeInit()
