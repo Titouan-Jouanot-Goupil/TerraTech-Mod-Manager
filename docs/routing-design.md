@@ -217,3 +217,14 @@ Log: `nudge: 'X' at (x,y,z) stuck missing Chunk N (asked 'Y' at (…)) / (being 
 The player tested 0.7.1-dev, including a stress test: "it worked perfectly well". Released as **1.0.0**, with the same code as 0.7.1-dev: machines force-pull from adjacent conveyors, and stalled machines are nudged.
 
 Known problem in 1.0.0: regular huge lag spikes. Log: 71 nudges and 35 `Recursion error in item list request search` in about 25 minutes, each error right after a nudge's search refresh.
+
+## 1.0.1-dev: lag spikes
+
+Cause: in 1.0.0, every nudge flagged the machine's game search as dirty, so the game re-ran its failing, expensive search (`Recursion error…` after almost every nudge: 35 errors and 71 nudges in about 25 min). It is the same search whose all-machines reset froze the game in FabricatorRefresh 0.3.
+
+Changes:
+
+- A nudge always does the cheap part: `MakeRecipeRequest` to an idle factory for missing types nobody is making.
+- **The search refresh is now a last resort**: only when that nudge could place no order and nothing missing is being made. At most once per 5 min per machine, and once per 30 s for the whole tech. The log says `search refreshed (last resort)`.
+- The stall check no longer builds a string per machine every heartbeat (it uses an int fingerprint).
+- ❓ To check in game: spikes gone, and the last component still gets made (1.0.0 credited the fix to the nudge; if it was the refresh that mattered, the last resort should still cover it).

@@ -137,7 +137,7 @@ public class TechRouter
     const float NudgeEverySeconds = 60f;
     static readonly FieldInfo s_ItemListRequest = typeof(ModuleItemConsume).GetField("m_ItemListRequest", Any);
 
-    class Watch { public string Need; public float Since; public float LastNudge = -1000f; }
+    class Watch { public int Need; public float Since; public float LastNudge = -1000f; }
     readonly Dictionary<int, Watch> m_Watches = new Dictionary<int, Watch>();
 
     void WatchProgress(ModuleItemConsume m, float now)
@@ -145,33 +145,37 @@ public class TechRouter
         int id = m.GetInstanceID();
         List<ItemTypeInfo> remaining = m.Recipe != null ? m.InputsRemaining : null;
         if (remaining == null || remaining.Count == 0) { m_Watches.Remove(id); return; }
-        var sb = new StringBuilder();
-        foreach (ItemTypeInfo t in remaining) sb.Append(t).Append(';');
-        string need = sb.ToString();
+        // cheap fingerprint of the missing list (no string building every heartbeat)
+        int need = remaining.Count;
+        foreach (ItemTypeInfo t in remaining) need = need * 31 + (t != null ? t.GetHashCode() : 0);
         Watch w;
-        if (!m_Watches.TryGetValue(id, out w)) { w = new Watch(); m_Watches[id] = w; }
+        if (!m_Watches.TryGetValue(id, out w)) { w = new Watch(); m_Watches[id] = w; w.Need = need + 1; }
         if (w.Need != need) { w.Need = need; w.Since = now; return; }   // progress: restart the clock
         if (now - w.Since < StallSeconds || now - w.LastNudge < NudgeEverySeconds) return;
         w.LastNudge = now;
-        Nudge(m, remaining);
+        Nudge(m, remaining, now);
     }
 
-    void Nudge(ModuleItemConsume m, List<ItemTypeInfo> remaining)
+    // 1.0.1-dev: the search refresh made the game re-run its failing search ("Recursion error")
+    // and caused the lag spikes (1.0.0: one per nudge, 71 nudges in 25 min). Now the cheap part
+    // (orders to idle factories) runs on every nudge; the refresh only runs as a last resort,
+    // when no order could be placed and nothing missing is being made, at most once per
+    // RefreshEverySeconds per machine and once per RefreshTechGapSeconds for the whole tech.
+    const float RefreshEverySeconds = 300f;
+    const float RefreshTechGapSeconds = 30f;
+    readonly Dictionary<int, float> m_LastRefresh = new Dictionary<int, float>();
+    float m_LastTechRefresh = -1000f;
+
+    void Nudge(ModuleItemConsume m, List<ItemTypeInfo> remaining, float now)
     {
         var report = new StringBuilder("nudge: ").Append(BlockName(m)).Append(" stuck missing");
-        try
-        {
-            ItemListRequest req = s_ItemListRequest != null ? s_ItemListRequest.GetValue(m) as ItemListRequest : null;
-            if (req != null) req.FlagStructureAsDirty();
-        }
-        catch (Exception e) { m_Mod.LogError("refresh search", e); }
-
+        bool anyProgressPossible = false;
         var done = new HashSet<ItemTypeInfo>();
         foreach (ItemTypeInfo type in remaining)
         {
             if (!done.Add(type)) continue;
             report.Append(' ').Append(type);
-            if (SomeoneMakes(type)) { report.Append(" (being made)"); continue; }
+            if (SomeoneMakes(type)) { report.Append(" (being made)"); anyProgressPossible = true; continue; }
             ModuleItemConsume maker = null;
             foreach (ModuleItemConsume f in m_Tech.blockman.IterateBlockComponents<ModuleItemConsume>())
             {
@@ -181,9 +185,29 @@ public class TechRouter
                 try { f.MakeRecipeRequest(recipe, m.WantedItemWarningBitfield); maker = f; break; }
                 catch (Exception e) { m_Mod.LogError("make recipe request", e); }
             }
+            if (maker != null) anyProgressPossible = true;
             report.Append(maker != null ? " (asked " + BlockName(maker) + ")" : " (no idle machine can make it)");
         }
-        m_Mod.Log(report.Append("; search refreshed.").ToString());
+
+        int id = m.GetInstanceID();
+        float last;
+        if (!m_LastRefresh.TryGetValue(id, out last)) last = -1000f;
+        if (!anyProgressPossible && now - last >= RefreshEverySeconds && now - m_LastTechRefresh >= RefreshTechGapSeconds)
+        {
+            try
+            {
+                ItemListRequest req = s_ItemListRequest != null ? s_ItemListRequest.GetValue(m) as ItemListRequest : null;
+                if (req != null)
+                {
+                    req.FlagStructureAsDirty();
+                    m_LastRefresh[id] = now;
+                    m_LastTechRefresh = now;
+                    report.Append("; search refreshed (last resort)");
+                }
+            }
+            catch (Exception e) { m_Mod.LogError("refresh search", e); }
+        }
+        m_Mod.Log(report.Append('.').ToString());
     }
 
     bool SomeoneMakes(ItemTypeInfo type)

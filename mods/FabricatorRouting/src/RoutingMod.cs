@@ -30,7 +30,7 @@ public class FabricatorRoutingMod : ModBase
     public override void Init()
     {
         Current = this;
-        Debug.Log(Tag + "v" + Version + " loaded (release).");
+        Debug.Log(Tag + "v" + Version + " loaded (" + (Version.Contains("-dev") ? "development build" : "release") + ").");
     }
 
     public override void DeInit()
