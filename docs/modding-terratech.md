@@ -101,3 +101,11 @@ Worked out from member names and types, not from reading the game's code:
   - every 30 s (10 times) it logs `diag #n`, the real `operating/producing/hasWanted/wanted/inputsRemaining` values of each working fabricator.
   
   If Ctrl+Shift+R does not clear a loop that re-adding the fabricator does clear, the reset is missing something that `OnBlockAddedOrRemoved` does.
+
+## The item search, from the IL (2026-11-19)
+
+- `tools/IlDump.cs` is a small IL disassembler: `Add-Type -Path tools\IlDump.cs; [IlDump]::Dump($methodInfo)`. It reads game methods with no decompiler download.
+- `ItemListRequest.BuildSearchStructure`: a breadth-first search, capped at 1,000,000 expansions. The cap logs "Recursion error in item list request search", and costs about 3.5 s per search on a big base.
+- `PushNode` only rejects an already-visited block when it is on the current path. Other routes re-expand it: exponential on conveyor meshes. ✅ Found as the cause of the lag spikes.
+- `ModuleItemHolder.ItemRequestHandler` (an `ItemSearchHandler` interface, a public field, set in `OnPool`) can be wrapped by a mod. FabricatorRouting 1.1.0-dev does this to expand each stack once per search and item pipe.
+- `LookForItems` rebuilds the search only when `m_StructureDirty` is set. Placing any block sets it on every machine. ❌ Clearing it (1.0.3-dev) keeps old searches, and a fabricator stopped asking the network.

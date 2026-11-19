@@ -7,8 +7,8 @@
 // no route map, no reservations.
 // 0.7.1-dev adds one nudge: a machine stuck on the same missing inputs for 20 s gets its game
 // search refreshed, and an idle factory is asked for any missing type nobody is making.
-// 1.0.3-dev: no more search refresh; instead the game is kept from rebuilding its search
-// (the 3+ s lag spikes), see HoldSearches.
+// 1.1.0-dev: no more search refresh; the game's own search is fixed instead (SearchDedup.cs):
+// it no longer re-walks the same conveyors until its 1,000,000-step cap (the 3+ s lag spikes).
 
 using System;
 using System.Collections.Generic;
@@ -45,7 +45,7 @@ public class TechRouter
     public void Tick(float now)
     {
         if (!IsValid) return;
-        HoldSearches();   // every frame, so a dirty flag never survives until the game's heartbeat
+        WrapHandlers();   // every frame, so a new block is wrapped before the game's next search
         int hb = m_Tech.Holders.HeartbeatCount;   // work in step with the game's item passing
         if (hb == m_LastHeartbeat) return;
         m_LastHeartbeat = hb;
@@ -56,12 +56,13 @@ public class TechRouter
         if (now >= m_NextSummary)
         {
             m_NextSummary = now + 30f;
-            if (m_Pulled > 0 || m_Failed > 0 || m_HeldRebuilds > 0 || m_AllowedRebuilds > 0)
+            if (m_Pulled > 0 || m_Failed > 0 || m_Wrapped > 0 || DedupSearchHandler.Skipped > 0)
             {
                 var sb = new StringBuilder();
                 sb.Append("tech '").Append(m_Tech.name).Append("', last 30s: pulled ").Append(m_Pulled)
-                  .Append(" (forced ").Append(m_Forced).Append("), search rebuilds held ").Append(m_HeldRebuilds)
-                  .Append(" / let through ").Append(m_AllowedRebuilds).Append(", failed ").Append(m_Failed);
+                  .Append(" (forced ").Append(m_Forced).Append("), failed ").Append(m_Failed)
+                  .Append("; game search: handlers wrapped ").Append(m_Wrapped)
+                  .Append(", expanded ").Append(DedupSearchHandler.Expanded).Append(", repeats skipped ").Append(DedupSearchHandler.Skipped);
                 if (m_Failed > 0)
                 {
                     sb.Append(" [");
@@ -76,7 +77,8 @@ public class TechRouter
                 }
                 m_Mod.Log(sb.Append('.').ToString());
             }
-            m_Pulled = m_Forced = m_Failed = m_HeldRebuilds = m_AllowedRebuilds = 0;
+            m_Pulled = m_Forced = m_Failed = m_Wrapped = 0;
+            DedupSearchHandler.Expanded = DedupSearchHandler.Skipped = 0;
             m_FailReasons.Clear();
         }
     }
@@ -187,42 +189,15 @@ public class TechRouter
         m_Mod.Log(report.Append('.').ToString());
     }
 
-    // ------------------------------------------------------------------ holding the game's search
-    // 1.0.3-dev. The spike detector (1.0.2-dev) showed every big spike is the game rebuilding a
-    // machine's search: each "Recursion error in item list request search" froze one frame for
-    // 3.2-3.6 s (three in a row: 9.7 s), while the mod used under 1 ms. The game rebuilds a
-    // machine's search when its m_StructureDirty flag is set: placing any block sets it on every
-    // machine, and so does a new recipe. Force-pull and the nudges deliver the parts now, so the
-    // mod clears that flag every frame and machines keep the search they already have.
-    // Exceptions: a machine that never built a search builds its first one, and when blocks were
-    // removed the rebuild is let through (so no search keeps paths through blocks that are gone).
-    static readonly FieldInfo s_StructureDirty = typeof(ItemListRequest).GetField("m_StructureDirty", Any);
-    static readonly FieldInfo s_RootPipe = typeof(ItemListRequest).GetField("m_RootPipe", Any);
-    int m_HolderCount = -1;
-    int m_HeldRebuilds, m_AllowedRebuilds;
+    // ------------------------------------------------------------------ fixing the game's search
+    // 1.1.0-dev: wrap every item holder's search handler (see SearchDedup.cs) so the game's
+    // search expands each conveyor once per route instead of millions of times. Replaces the
+    // 1.0.3-dev "hold" (which kept old searches, and a fabricator stopped asking the network).
+    int m_Wrapped;
 
-    void HoldSearches()
+    void WrapHandlers()
     {
-        if (s_StructureDirty == null || s_ItemListRequest == null) return;
-        bool countedThisFrame = false, blocksRemoved = false;
-        foreach (ModuleItemConsume m in m_Tech.blockman.IterateBlockComponents<ModuleItemConsume>())
-        {
-            if (m == null) continue;
-            ItemListRequest req = s_ItemListRequest.GetValue(m) as ItemListRequest;
-            if (req == null || !(bool)s_StructureDirty.GetValue(req)) continue;
-            if (s_RootPipe != null && s_RootPipe.GetValue(req) == null) { m_AllowedRebuilds++; continue; }   // first search
-            if (!countedThisFrame)
-            {
-                countedThisFrame = true;
-                int holders = 0;
-                foreach (ModuleItemHolder h in m_Tech.blockman.IterateBlockComponents<ModuleItemHolder>()) if (h != null) holders++;
-                blocksRemoved = m_HolderCount >= 0 && holders < m_HolderCount;
-                m_HolderCount = holders;
-            }
-            if (blocksRemoved) { m_AllowedRebuilds++; continue; }
-            s_StructureDirty.SetValue(req, false);
-            m_HeldRebuilds++;
-        }
+        m_Wrapped += DedupSearchHandler.WrapAll(m_Tech);
     }
 
     bool SomeoneMakes(ItemTypeInfo type)

@@ -64,6 +64,7 @@ public class FabricatorRoutingMod : ModBase
     public override void Init()
     {
         Current = this;
+        DedupSearchHandler.Enabled = true;
         Application.logMessageReceived -= OnLogMessage;
         Application.logMessageReceived += OnLogMessage;
         Debug.Log(Tag + "v" + Version + " loaded (" + (Version.Contains("-dev") ? "development build" : "release") + ").");
@@ -72,6 +73,7 @@ public class FabricatorRoutingMod : ModBase
     public override void DeInit()
     {
         Application.logMessageReceived -= OnLogMessage;
+        DedupSearchHandler.Enabled = false;   // wrapped handlers stay on blocks and just pass through
         foreach (TechRouter r in m_Routers.Values)
             r.Shutdown();
         m_Routers.Clear();

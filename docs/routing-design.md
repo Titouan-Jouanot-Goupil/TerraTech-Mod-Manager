@@ -268,3 +268,24 @@ Changes in 1.0.3-dev (no Harmony needed):
   - deliveries still work with old searches (new components rely on nudges, 20 s after a machine stalls);
   - placing a brand-new machine still costs one search (its first);
   - the dirty flag may be set and used by the heartbeat in the same frame, before the mod clears it.
+
+## 1.0.3-dev test (2026-11-19) → 1.1.0-dev: fixing the game's search
+
+What the player saw: with rebuilds held, one fabricator showed resources missing (or present) and never asked the network. Holding old searches was the wrong trade. The player suggested fixing the recursion error itself.
+
+What the game's search does (read from the IL with `tools/IlDump.cs`; no decompiler download):
+
+- `ItemListRequest.BuildSearchStructure` is a breadth-first search (FIFO `m_ExploreList`) from the machine back to the item sources. Each node is expanded by its block's `ModuleItemHolder.ItemRequestHandler.HandleExpandSearch`, which pushes the neighbours (`PushNode`).
+- It is capped at **1,000,000** expansions. Hitting the cap logs `Recursion error in item list request search`. That is the 3+ s frame.
+- `PushNode(stack, nextHop)` refuses a block already visited by this search only when that block is an **ancestor on the current path** with no converter in between (`ContainsConverterBeforeLink`). A block reached again by **another route** is queued and expanded again. With many merging conveyors the number of routes explodes, and the search re-walks the same conveyors until the cap.
+- `ItemRequestHandler` is a public interface field (`ItemSearchHandler`). It is set once in each block's `OnPool` (consume, conveyor, filter, store) and is only null-checked and called by the game: no type checks anywhere (`ItemPipe*`, `ItemListRequest`, `TechHolders` scanned for `isinst`/`castclass`).
+
+The fix in 1.1.0-dev (no Harmony): `DedupSearchHandler` wraps every item holder's handler on the routed techs, checked every frame.
+
+- In a given search (`s_RequestId`), it lets the real handler expand a stack once per (stack, previous stack, item pipe). Any later arrival gets `ItemSearchAvailableItems.None`.
+- Breadth-first, so the first arrival is the shortest route.
+- The item pipe (`m_CurNode.itemPipe`) is in the key, because a converter starts a new pipe. So "a factory must make it first" recursion still explores past factories.
+- When the mod is off, wrappers pass everything through.
+- **Removed**: the 1.0.3-dev search hold. The game rebuilds searches normally again; they should now be fast.
+- Log summary: `game search: handlers wrapped N, expanded E, repeats skipped S`. The spike detector stays.
+- ❓ To check: no more `Recursion error` and no 3 s frames; every fabricator asks the network again, and blocks are crafted to the end.
