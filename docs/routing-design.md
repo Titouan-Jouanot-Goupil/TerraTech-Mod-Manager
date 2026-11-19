@@ -245,3 +245,26 @@ Log facts (one session):
 - `mod used` is the mod's own `Update` time (Stopwatch). Search failures are counted from `Application.logMessageReceived`, in the same frame or the one before.
 
 If the spikes match game search failures and the mod's time is small, the fix is in the game's search. That means Harmony: skip or cap `BuildSearchStructure` and let the mod's force-pull and orders do the delivery. Harmony is approved, but ask before downloading 0Harmony.dll.
+
+## 1.0.2-dev test (2026-11-19) → 1.0.3-dev: holding the game's search
+
+What the player saw: spikes when asking a new block, and also when placing a new machine (a scrapper).
+
+Spike detector results:
+
+- Every frame with a game search failure took **3.2–3.6 s** (three failures in one frame: **9.7 s**).
+- The mod used 0.0–0.9 ms in those frames (3.8 ms once, while setting up the tech).
+- Other spikes (1–3 s with no search failure) happen while loading the save.
+- Placing a block or giving a machine a recipe sets `ItemListRequest.m_StructureDirty`, so the game rebuilds that machine's search on its next heartbeat. Placing one block does it on every machine.
+
+Changes in 1.0.3-dev (no Harmony needed):
+
+- **Hold rebuilds**: every frame, for every machine of a routed tech whose `m_StructureDirty` is set, the mod clears it, so the machine keeps its current search. Force-pull and the nudges deliver the parts.
+- **Let through**: a machine with no search yet (`m_RootPipe == null`) builds its first one. Rebuilds are also allowed when the tech has fewer item holders than before (blocks removed), so no search keeps paths through blocks that are gone.
+- **Removed**: the nudge's search refresh, including the last-resort refresh of 1.0.1-dev.
+- **Log**: the 30 s summary adds `search rebuilds held N / let through M`. "Let through" counts frames, not rebuilds.
+- ❓ To check:
+  - spikes gone when placing blocks and asking new blocks;
+  - deliveries still work with old searches (new components rely on nudges, 20 s after a machine stalls);
+  - placing a brand-new machine still costs one search (its first);
+  - the dirty flag may be set and used by the heartbeat in the same frame, before the mod clears it.

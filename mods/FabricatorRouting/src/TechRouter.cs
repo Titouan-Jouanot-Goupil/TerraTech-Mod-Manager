@@ -7,6 +7,8 @@
 // no route map, no reservations.
 // 0.7.1-dev adds one nudge: a machine stuck on the same missing inputs for 20 s gets its game
 // search refreshed, and an idle factory is asked for any missing type nobody is making.
+// 1.0.3-dev: no more search refresh; instead the game is kept from rebuilding its search
+// (the 3+ s lag spikes), see HoldSearches.
 
 using System;
 using System.Collections.Generic;
@@ -43,6 +45,7 @@ public class TechRouter
     public void Tick(float now)
     {
         if (!IsValid) return;
+        HoldSearches();   // every frame, so a dirty flag never survives until the game's heartbeat
         int hb = m_Tech.Holders.HeartbeatCount;   // work in step with the game's item passing
         if (hb == m_LastHeartbeat) return;
         m_LastHeartbeat = hb;
@@ -53,11 +56,12 @@ public class TechRouter
         if (now >= m_NextSummary)
         {
             m_NextSummary = now + 30f;
-            if (m_Pulled > 0 || m_Failed > 0)
+            if (m_Pulled > 0 || m_Failed > 0 || m_HeldRebuilds > 0 || m_AllowedRebuilds > 0)
             {
                 var sb = new StringBuilder();
                 sb.Append("tech '").Append(m_Tech.name).Append("', last 30s: pulled ").Append(m_Pulled)
-                  .Append(" (forced ").Append(m_Forced).Append("), failed ").Append(m_Failed);
+                  .Append(" (forced ").Append(m_Forced).Append("), search rebuilds held ").Append(m_HeldRebuilds)
+                  .Append(" / let through ").Append(m_AllowedRebuilds).Append(", failed ").Append(m_Failed);
                 if (m_Failed > 0)
                 {
                     sb.Append(" [");
@@ -72,7 +76,7 @@ public class TechRouter
                 }
                 m_Mod.Log(sb.Append('.').ToString());
             }
-            m_Pulled = m_Forced = m_Failed = 0;
+            m_Pulled = m_Forced = m_Failed = m_HeldRebuilds = m_AllowedRebuilds = 0;
             m_FailReasons.Clear();
         }
     }
@@ -129,10 +133,9 @@ public class TechRouter
     // 0.7.1-dev: the game's search for what to ask the factories fails on big bases ("Recursion
     // error in item list request search"), so a fabricator can get its first components and
     // never ask for the last one. When a machine with a recipe has made no progress (same
-    // missing inputs) for StallSeconds, nudge the game, at most once per NudgeEverySeconds:
-    //  1. flag that machine's search as dirty, so the game rebuilds it on its next heartbeat;
-    //  2. for each missing type no machine on the tech is making, ask one idle machine that can
-    //     make it (MakeRecipeRequest, the game's own order).
+    // missing inputs) for StallSeconds, nudge it, at most once per NudgeEverySeconds: for each
+    // missing type no machine on the tech is making, ask one idle machine that can make it
+    // (MakeRecipeRequest, the game's own order). (The search refresh of 0.7.1-1.0.1 is gone.)
     const float StallSeconds = 20f;
     const float NudgeEverySeconds = 60f;
     static readonly FieldInfo s_ItemListRequest = typeof(ModuleItemConsume).GetField("m_ItemListRequest", Any);
@@ -156,16 +159,8 @@ public class TechRouter
         Nudge(m, remaining, now);
     }
 
-    // 1.0.1-dev: the search refresh made the game re-run its failing search ("Recursion error")
-    // and caused the lag spikes (1.0.0: one per nudge, 71 nudges in 25 min). Now the cheap part
-    // (orders to idle factories) runs on every nudge; the refresh only runs as a last resort,
-    // when no order could be placed and nothing missing is being made, at most once per
-    // RefreshEverySeconds per machine and once per RefreshTechGapSeconds for the whole tech.
-    const float RefreshEverySeconds = 300f;
-    const float RefreshTechGapSeconds = 30f;
-    readonly Dictionary<int, float> m_LastRefresh = new Dictionary<int, float>();
-    float m_LastTechRefresh = -1000f;
-
+    // A nudge only orders idle factories. The search refresh it did in 1.0.0 (and as a last
+    // resort in 1.0.1-dev) re-ran the game's failing search, a 3+ s frame each time: removed.
     void Nudge(ModuleItemConsume m, List<ItemTypeInfo> remaining, float now)
     {
         var report = new StringBuilder("nudge: ").Append(BlockName(m)).Append(" stuck missing");
@@ -189,25 +184,45 @@ public class TechRouter
             report.Append(maker != null ? " (asked " + BlockName(maker) + ")" : " (no idle machine can make it)");
         }
 
-        int id = m.GetInstanceID();
-        float last;
-        if (!m_LastRefresh.TryGetValue(id, out last)) last = -1000f;
-        if (!anyProgressPossible && now - last >= RefreshEverySeconds && now - m_LastTechRefresh >= RefreshTechGapSeconds)
-        {
-            try
-            {
-                ItemListRequest req = s_ItemListRequest != null ? s_ItemListRequest.GetValue(m) as ItemListRequest : null;
-                if (req != null)
-                {
-                    req.FlagStructureAsDirty();
-                    m_LastRefresh[id] = now;
-                    m_LastTechRefresh = now;
-                    report.Append("; search refreshed (last resort)");
-                }
-            }
-            catch (Exception e) { m_Mod.LogError("refresh search", e); }
-        }
         m_Mod.Log(report.Append('.').ToString());
+    }
+
+    // ------------------------------------------------------------------ holding the game's search
+    // 1.0.3-dev. The spike detector (1.0.2-dev) showed every big spike is the game rebuilding a
+    // machine's search: each "Recursion error in item list request search" froze one frame for
+    // 3.2-3.6 s (three in a row: 9.7 s), while the mod used under 1 ms. The game rebuilds a
+    // machine's search when its m_StructureDirty flag is set: placing any block sets it on every
+    // machine, and so does a new recipe. Force-pull and the nudges deliver the parts now, so the
+    // mod clears that flag every frame and machines keep the search they already have.
+    // Exceptions: a machine that never built a search builds its first one, and when blocks were
+    // removed the rebuild is let through (so no search keeps paths through blocks that are gone).
+    static readonly FieldInfo s_StructureDirty = typeof(ItemListRequest).GetField("m_StructureDirty", Any);
+    static readonly FieldInfo s_RootPipe = typeof(ItemListRequest).GetField("m_RootPipe", Any);
+    int m_HolderCount = -1;
+    int m_HeldRebuilds, m_AllowedRebuilds;
+
+    void HoldSearches()
+    {
+        if (s_StructureDirty == null || s_ItemListRequest == null) return;
+        bool countedThisFrame = false, blocksRemoved = false;
+        foreach (ModuleItemConsume m in m_Tech.blockman.IterateBlockComponents<ModuleItemConsume>())
+        {
+            if (m == null) continue;
+            ItemListRequest req = s_ItemListRequest.GetValue(m) as ItemListRequest;
+            if (req == null || !(bool)s_StructureDirty.GetValue(req)) continue;
+            if (s_RootPipe != null && s_RootPipe.GetValue(req) == null) { m_AllowedRebuilds++; continue; }   // first search
+            if (!countedThisFrame)
+            {
+                countedThisFrame = true;
+                int holders = 0;
+                foreach (ModuleItemHolder h in m_Tech.blockman.IterateBlockComponents<ModuleItemHolder>()) if (h != null) holders++;
+                blocksRemoved = m_HolderCount >= 0 && holders < m_HolderCount;
+                m_HolderCount = holders;
+            }
+            if (blocksRemoved) { m_AllowedRebuilds++; continue; }
+            s_StructureDirty.SetValue(req, false);
+            m_HeldRebuilds++;
+        }
     }
 
     bool SomeoneMakes(ItemTypeInfo type)
