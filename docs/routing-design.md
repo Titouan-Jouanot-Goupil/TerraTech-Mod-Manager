@@ -330,3 +330,7 @@ Log facts: the biggest search fell to **1,632 expansions in 6 contexts** (from 8
 Reading: the game keeps one pipe tree per route (`ItemPipe.m_Parent`, one parent each). A factory reached through another factory needs its own subtree under that route, or that route can build nothing (`DetermineBuildableTypes` goes up the tree). Restarting the context at a factory gave those subtrees to only one route. ❌ Dead end.
 
 1.1.3-dev: the context is the full chain of filters and factories again (as in 1.1.1-dev, which crafted fine and had ~1 s spikes). The Ctrl+Shift+D test switch stays, for the silo question.
+
+## 1.1.3-dev test (2026-11-21): accepted
+
+The player ran the stress test on 1.1.3-dev: it passed. Very small spikes when asking a fabricator for a block, a medium one when adding a factory. Player: "it's enough". The silo question (red-orange staying in its silo under 1.1.1-dev) did not come up again.
