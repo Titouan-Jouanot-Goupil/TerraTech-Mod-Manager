@@ -306,3 +306,17 @@ Change in 1.1.1-dev:
 - Log: `searches N, biggest E expansions in C filter/factory contexts`, to see what is left.
 - ❓ If spikes remain, the next step depends on the biggest search: many contexts would mean filters multiply routes; few contexts but many expansions would mean the remaining cost is elsewhere.
 - ❓ "Requested although factories are filled": not looked at yet (could be nudges ordering parts that are already on the conveyors, or the game's own requests).
+
+## 1.1.1-dev test (2026-11-21) → 1.1.2-dev
+
+What the player saw: smaller spikes, both for fabricator requests and for placing a scrapper. But a red-orange resource stays in its silo, so a factory waits at 0/1 and the craft stops.
+
+Log facts:
+
+- Biggest search: **88,803 expansions in 326 filter/factory contexts**. Per 30 s: up to 444,014 expanded, 3,900 skipped. Frames of 0.9–1.0 s remain.
+- Nudges never mention silos: for raw resources they only ask a refinery. Releasing items from a silo is up to the game's search.
+
+Changes in 1.1.2-dev:
+
+- **A factory restarts the context.** Beyond a factory, the search looks for that factory's own inputs, however the route got there. So only the last factory and the filters after it count. This should cut the 326 contexts, which came from the same factories in a different order.
+- **Ctrl+Shift+D test switch**: turns the search fix off or on in game and makes every machine search again (one big search each). The log says `test switch … search fix ON/OFF`. ❓ If the silo releases with the fix OFF, the fix hides the silo route and needs another rule. If it doesn't, the silo problem is elsewhere.

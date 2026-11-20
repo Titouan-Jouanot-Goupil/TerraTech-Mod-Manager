@@ -131,11 +131,16 @@ public class DedupSearchHandler : ItemSearchHandler
         if (s_PipeCtx.TryGetValue(pipe, out ctx)) return ctx;
         object parent = s_Parent != null ? s_Parent.GetValue(pipe) : null;
         int parentCtx = parent != null ? ContextOf(parent) : 0;
-        object src = SourceOf(pipe);
+        bool converter;
+        object src = SourceOf(pipe, out converter);
         if (src == null) ctx = parentCtx;
         else
         {
-            var key = new CtxKey(src, parentCtx);
+            // 1.1.2-dev: beyond a factory, the search looks for that factory's own inputs, however
+            // the route got there. So a factory restarts the context (only the last factory and
+            // the filters after it count). 1.1.1-dev kept the whole chain: 326 contexts in the
+            // biggest search, because the same factories in a different order counted as new.
+            var key = new CtxKey(src, converter ? 0 : parentCtx);
             if (!s_CtxIds.TryGetValue(key, out ctx)) { ctx = s_CtxIds.Count + 1; s_CtxIds[key] = ctx; }
         }
         s_PipeCtx[pipe] = ctx;
@@ -143,7 +148,7 @@ public class DedupSearchHandler : ItemSearchHandler
     }
 
     // The filter block or factory behind a pipe (null for the root pipe).
-    static object SourceOf(object pipe)
+    static object SourceOf(object pipe, out bool converter)
     {
         Type t = pipe.GetType();
         FieldInfo f;
@@ -152,6 +157,7 @@ public class DedupSearchHandler : ItemSearchHandler
             f = t.GetField("m_Filter", Any) ?? t.GetField("m_Converter", Any);
             s_SourceField[t] = f;
         }
+        converter = f != null && f.Name == "m_Converter";
         return f != null ? f.GetValue(pipe) : null;
     }
 

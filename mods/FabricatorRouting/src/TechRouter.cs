@@ -203,6 +203,22 @@ public class TechRouter
         m_Wrapped += DedupSearchHandler.WrapAll(m_Tech);
     }
 
+    // Ctrl+Shift+D test switch: make every machine of the tech rebuild its search on its next
+    // heartbeat, so the dedupe being switched on/off takes effect at once (one big search each).
+    public int RebuildAllSearches()
+    {
+        int n = 0;
+        if (s_ItemListRequest == null || !IsValid) return 0;
+        foreach (ModuleItemConsume m in m_Tech.blockman.IterateBlockComponents<ModuleItemConsume>())
+        {
+            ItemListRequest req = m != null ? s_ItemListRequest.GetValue(m) as ItemListRequest : null;
+            if (req == null) continue;
+            req.FlagStructureAsDirty();
+            n++;
+        }
+        return n;
+    }
+
     bool SomeoneMakes(ItemTypeInfo type)
     {
         foreach (ModuleItemConsume f in m_Tech.blockman.IterateBlockComponents<ModuleItemConsume>())

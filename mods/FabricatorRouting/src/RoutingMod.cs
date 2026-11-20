@@ -61,6 +61,19 @@ public class FabricatorRoutingMod : ModBase
             + (search ? m_SearchErrorsRecent.ToString() : "0") + (m_SpikeLogs == MaxSpikeLogs ? " (spike log limit reached)" : "") + ".");
     }
 
+    // Ctrl+Shift+D (1.1.2-dev): turn the search fix (DedupSearchHandler) off or on in game, and
+    // make every machine search again, to see whether a problem comes from the fix.
+    void CheckTestSwitch()
+    {
+        bool ctrl = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+        bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+        if (!ctrl || !shift || !Input.GetKeyDown(KeyCode.D)) return;
+        DedupSearchHandler.Enabled = !DedupSearchHandler.Enabled;
+        int n = 0;
+        foreach (TechRouter r in m_Routers.Values) n += r.RebuildAllSearches();
+        Log("test switch (Ctrl+Shift+D): search fix " + (DedupSearchHandler.Enabled ? "ON" : "OFF") + "; " + n + " machine search(es) will rebuild.");
+    }
+
     public override void Init()
     {
         Current = this;
@@ -109,6 +122,7 @@ public class FabricatorRoutingMod : ModBase
             CheckSpike();
             if (IsClientOnly())
                 return;
+            CheckTestSwitch();
             m_Watch.Reset();
             m_Watch.Start();
             float now = Time.unscaledTime;
