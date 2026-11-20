@@ -136,11 +136,11 @@ public class DedupSearchHandler : ItemSearchHandler
         if (src == null) ctx = parentCtx;
         else
         {
-            // 1.1.2-dev: beyond a factory, the search looks for that factory's own inputs, however
-            // the route got there. So a factory restarts the context (only the last factory and
-            // the filters after it count). 1.1.1-dev kept the whole chain: 326 contexts in the
-            // biggest search, because the same factories in a different order counted as new.
-            var key = new CtxKey(src, converter ? 0 : parentCtx);
+            // The whole chain counts. 1.1.2-dev restarted the context at each factory: searches
+            // fell to 1,632 expansions and nothing was crafted any more. The game keeps one pipe
+            // tree per route, and a factory reached through another factory needs its own subtree
+            // under that route, or the route can build nothing (DetermineBuildableTypes).
+            var key = new CtxKey(src, parentCtx);
             if (!s_CtxIds.TryGetValue(key, out ctx)) { ctx = s_CtxIds.Count + 1; s_CtxIds[key] = ctx; }
         }
         s_PipeCtx[pipe] = ctx;

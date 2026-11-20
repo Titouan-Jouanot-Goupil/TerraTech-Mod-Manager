@@ -320,3 +320,13 @@ Changes in 1.1.2-dev:
 
 - **A factory restarts the context.** Beyond a factory, the search looks for that factory's own inputs, however the route got there. So only the last factory and the filters after it count. This should cut the 326 contexts, which came from the same factories in a different order.
 - **Ctrl+Shift+D test switch**: turns the search fix off or on in game and makes every machine search again (one big search each). The log says `test switch … search fix ON/OFF`. ❓ If the silo releases with the fix OFF, the fix hides the silo route and needs another rule. If it doesn't, the silo problem is elsewhere.
+
+## 1.1.2-dev test (2026-11-21) → 1.1.3-dev: back to the full chain
+
+What the player saw: zero lag spikes, but nothing works any more.
+
+Log facts: the biggest search fell to **1,632 expansions in 6 contexts** (from 88,803 in 326). Fabricators stalled and nudges kept asking.
+
+Reading: the game keeps one pipe tree per route (`ItemPipe.m_Parent`, one parent each). A factory reached through another factory needs its own subtree under that route, or that route can build nothing (`DetermineBuildableTypes` goes up the tree). Restarting the context at a factory gave those subtrees to only one route. ❌ Dead end.
+
+1.1.3-dev: the context is the full chain of filters and factories again (as in 1.1.1-dev, which crafted fine and had ~1 s spikes). The Ctrl+Shift+D test switch stays, for the silo question.
