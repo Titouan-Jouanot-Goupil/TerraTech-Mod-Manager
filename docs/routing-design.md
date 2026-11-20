@@ -334,3 +334,13 @@ Reading: the game keeps one pipe tree per route (`ItemPipe.m_Parent`, one parent
 ## 1.1.3-dev test (2026-11-21): accepted
 
 The player ran the stress test on 1.1.3-dev: it passed. Very small spikes when asking a fabricator for a block, a medium one when adding a factory. Player: "it's enough". The silo question (red-orange staying in its silo under 1.1.1-dev) did not come up again.
+
+## 1.1.0 release (2026-11-21)
+
+Released at the player's request. Same behaviour as 1.1.3-dev, minus the test tools (the Ctrl+Shift+D switch and the lag spike detector):
+
+- force-pull from adjacent conveyors;
+- nudges ordering idle factories;
+- the search fix (`DedupSearchHandler`, keyed by stack, previous stack and full filter/factory chain).
+
+The 30 s summary and nudge lines stay in the log.
