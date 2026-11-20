@@ -62,7 +62,9 @@ public class TechRouter
                 sb.Append("tech '").Append(m_Tech.name).Append("', last 30s: pulled ").Append(m_Pulled)
                   .Append(" (forced ").Append(m_Forced).Append("), failed ").Append(m_Failed)
                   .Append("; game search: handlers wrapped ").Append(m_Wrapped)
-                  .Append(", expanded ").Append(DedupSearchHandler.Expanded).Append(", repeats skipped ").Append(DedupSearchHandler.Skipped);
+                  .Append(", expanded ").Append(DedupSearchHandler.Expanded).Append(", repeats skipped ").Append(DedupSearchHandler.Skipped)
+                  .Append(", searches ").Append(DedupSearchHandler.Searches).Append(", biggest ").Append(DedupSearchHandler.BiggestSearch)
+                  .Append(" expansions in ").Append(DedupSearchHandler.BiggestContexts).Append(" filter/factory contexts");
                 if (m_Failed > 0)
                 {
                     sb.Append(" [");
@@ -79,6 +81,7 @@ public class TechRouter
             }
             m_Pulled = m_Forced = m_Failed = m_Wrapped = 0;
             DedupSearchHandler.Expanded = DedupSearchHandler.Skipped = 0;
+            DedupSearchHandler.Searches = DedupSearchHandler.BiggestSearch = DedupSearchHandler.BiggestContexts = 0;
             m_FailReasons.Clear();
         }
     }

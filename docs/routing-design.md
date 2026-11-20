@@ -289,3 +289,20 @@ The fix in 1.1.0-dev (no Harmony): `DedupSearchHandler` wraps every item holder'
 - **Removed**: the 1.0.3-dev search hold. The game rebuilds searches normally again; they should now be fast.
 - Log summary: `game search: handlers wrapped N, expanded E, repeats skipped S`. The spike detector stays.
 - ❓ To check: no more `Recursion error` and no 3 s frames; every fabricator asks the network again, and blocks are crafted to the end.
+
+## 1.1.0-dev test (2026-11-20) → 1.1.1-dev: dedupe by filter/factory context
+
+Player's notes: little spikes when asking a fabricator for a new object; a huge spike when adding a scrapper to the conveyor chain; resources sometimes still requested although every factory already has them; the stress test still succeeded.
+
+Log facts:
+
+- `Recursion error` only once, at load (before the handlers were wrapped). The 1,000,000-step cap is no longer hit.
+- But the searches stay big: `expanded 575,433, repeats skipped 3,648` in one 30 s window (frames of 0.9–1.5 s), and `expanded 863,151` when the scrapper was placed (`handlers wrapped 1`, a 2.9 s frame). The mod's own time stays at 0.1 ms.
+- Cause (IL: `PushFilter` / `PushConverter`): the game creates a **new pipe object** each time a route passes a filter block or a factory (`ItemPipeFilter.m_Filter`, `ItemPipeConverter.m_Converter`, parent in `ItemPipe.m_Parent`). The 1.1.0-dev key used the pipe object, so after the first filter almost every route counted as new.
+
+Change in 1.1.1-dev:
+
+- The dedupe key is now (stack, previous stack, **context**). The context is the sequence of filter blocks and factories the route went through, interned per search.
+- Log: `searches N, biggest E expansions in C filter/factory contexts`, to see what is left.
+- ❓ If spikes remain, the next step depends on the biggest search: many contexts would mean filters multiply routes; few contexts but many expansions would mean the remaining cost is elsewhere.
+- ❓ "Requested although factories are filled": not looked at yet (could be nudges ordering parts that are already on the conveyors, or the game's own requests).

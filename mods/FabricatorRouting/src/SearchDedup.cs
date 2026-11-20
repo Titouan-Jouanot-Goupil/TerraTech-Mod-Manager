@@ -12,10 +12,11 @@
 // The fix, without Harmony: every block's ModuleItemHolder.ItemRequestHandler (a public
 // interface field, only null-checked and called by the game) is wrapped. The wrapper lets the
 // game's handler expand a stack the first time a search reaches it from a given previous stack
-// within a given item pipe, and answers "nothing here" (ItemSearchAvailableItems.None) to any
+// within a given filter/factory context (1.1.1-dev; 1.1.0-dev used the pipe object), and
+// answers "nothing here" (ItemSearchAvailableItems.None) to any
 // later arrival. The search is breadth-first, so the first arrival is the shortest route.
-// The item pipe is part of the key: passing through a converter (a factory that must make
-// the item first) starts a new pipe, so that recursion still works.
+// The filters and factories passed are part of the key: a factory that must make the item
+// first starts a new context, so that recursion still works.
 
 using System;
 using System.Collections.Generic;
@@ -38,8 +39,19 @@ public class DedupSearchHandler : ItemSearchHandler
 
     static int s_LastId = int.MinValue;
     static ItemListRequest s_LastRequest;
-    static readonly Dictionary<object, HashSet<Visit>> s_Seen = new Dictionary<object, HashSet<Visit>>(new RefEq());
-    static readonly object s_NoPipe = new object();
+    static readonly Dictionary<int, HashSet<Visit>> s_Seen = new Dictionary<int, HashSet<Visit>>();
+
+    // per-search stats for the log: number of searches, biggest search, contexts in it
+    public static int Searches, BiggestSearch, BiggestContexts;
+    static int s_ThisSearch;
+
+    static void EndSearch()
+    {
+        if (s_ThisSearch == 0) return;
+        Searches++;
+        if (s_ThisSearch > BiggestSearch) { BiggestSearch = s_ThisSearch; BiggestContexts = s_CtxIds.Count + 1; }
+        s_ThisSearch = 0;
+    }
 
     class RefEq : IEqualityComparer<object>
     {
@@ -70,7 +82,10 @@ public class DedupSearchHandler : ItemSearchHandler
         int id = (int)s_RequestId.GetValue(null);
         if (id != s_LastId || !ReferenceEquals(req, s_LastRequest))
         {
+            EndSearch();
             s_Seen.Clear();
+            s_PipeCtx.Clear();
+            s_CtxIds.Clear();
             s_LastId = id;
             s_LastRequest = req;
         }
@@ -81,10 +96,63 @@ public class DedupSearchHandler : ItemSearchHandler
             if (s_NodePipe == null) s_NodePipe = node.GetType().GetField("itemPipe", Any);
             if (s_NodePipe != null) pipe = s_NodePipe.GetValue(node);
         }
-        if (pipe == null) pipe = s_NoPipe;
+        int ctx = ContextOf(pipe);
         HashSet<Visit> seen;
-        if (!s_Seen.TryGetValue(pipe, out seen)) { seen = new HashSet<Visit>(); s_Seen[pipe] = seen; }
-        return seen.Add(new Visit(entry, prev));
+        if (!s_Seen.TryGetValue(ctx, out seen)) { seen = new HashSet<Visit>(); s_Seen[ctx] = seen; }
+        bool first = seen.Add(new Visit(entry, prev));
+        if (first) s_ThisSearch++;
+        return first;
+    }
+
+    // 1.1.1-dev: the game creates a NEW pipe object every time a route passes a filter block or a
+    // factory (ItemListRequest.PushFilter / PushConverter), so after the first filter almost every
+    // route had its own pipe and 1.1.0-dev skipped almost nothing (575,433 expansions, 3,648
+    // skipped in 30 s). The key is now the route's context: the sequence of filter blocks
+    // (ItemPipeFilter.m_Filter) and factories (ItemPipeConverter.m_Converter) it went through.
+    // Same conveyor, same previous stack, same filters and factories = the same work.
+    static readonly Dictionary<object, int> s_PipeCtx = new Dictionary<object, int>(new RefEq());
+    static readonly Dictionary<CtxKey, int> s_CtxIds = new Dictionary<CtxKey, int>();
+
+    struct CtxKey : IEquatable<CtxKey>
+    {
+        readonly object m_Src; readonly int m_Parent;
+        public CtxKey(object src, int parent) { m_Src = src; m_Parent = parent; }
+        public bool Equals(CtxKey o) { return ReferenceEquals(m_Src, o.m_Src) && m_Parent == o.m_Parent; }
+        public override bool Equals(object o) { return o is CtxKey && Equals((CtxKey)o); }
+        public override int GetHashCode() { return RuntimeHelpers.GetHashCode(m_Src) * 397 ^ m_Parent; }
+    }
+    static readonly Dictionary<Type, FieldInfo> s_SourceField = new Dictionary<Type, FieldInfo>();
+    static readonly FieldInfo s_Parent = typeof(ItemPipe).GetField("m_Parent", Any);
+
+    static int ContextOf(object pipe)
+    {
+        if (pipe == null) return 0;
+        int ctx;
+        if (s_PipeCtx.TryGetValue(pipe, out ctx)) return ctx;
+        object parent = s_Parent != null ? s_Parent.GetValue(pipe) : null;
+        int parentCtx = parent != null ? ContextOf(parent) : 0;
+        object src = SourceOf(pipe);
+        if (src == null) ctx = parentCtx;
+        else
+        {
+            var key = new CtxKey(src, parentCtx);
+            if (!s_CtxIds.TryGetValue(key, out ctx)) { ctx = s_CtxIds.Count + 1; s_CtxIds[key] = ctx; }
+        }
+        s_PipeCtx[pipe] = ctx;
+        return ctx;
+    }
+
+    // The filter block or factory behind a pipe (null for the root pipe).
+    static object SourceOf(object pipe)
+    {
+        Type t = pipe.GetType();
+        FieldInfo f;
+        if (!s_SourceField.TryGetValue(t, out f))
+        {
+            f = t.GetField("m_Filter", Any) ?? t.GetField("m_Converter", Any);
+            s_SourceField[t] = f;
+        }
+        return f != null ? f.GetValue(pipe) : null;
     }
 
     // (entry, prev) compared by reference (no hash-only key, so no false "already visited").
