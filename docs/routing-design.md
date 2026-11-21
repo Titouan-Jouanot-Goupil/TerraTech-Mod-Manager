@@ -344,3 +344,26 @@ Released at the player's request. Same behaviour as 1.1.3-dev, minus the test to
 - the search fix (`DedupSearchHandler`, keyed by stack, previous stack and full filter/factory chain).
 
 The 30 s summary and nudge lines stay in the log.
+
+## 1.1.0 report (2026-11-21) → 1.1.1-dev: crafts stuck after a reload
+
+What the player saw: a fabricator set to repeat (conveyors), left alone while the player went far away. Back at the base it had made some, then stopped: every input at 1/1, no production.
+
+Log facts:
+
+- The tech was unloaded and reloaded (`routing tech` again, 253 handlers wrapped anew).
+- While away, ~5,500 vanilla `… serializing held item, lookup failed` lines (silos, conveyors, filters; not the fabricator).
+- No errors from the mod. After the return, no pulls and no nudges (nothing missing).
+
+From the IL (`ModuleItemConsume`):
+
+- `TryBeginOperating` starts a craft only when the consume slot holds an item and `outputQueue` is empty. It moves that item to the operate slot and sets `m_FirstOperatingHeartbeat`.
+- `OnOperate` calls `FinishOperating` only when `OperatingBeatsLeft` (= `m_FirstOperatingHeartbeat` + recipe beats − `HeartbeatCount`) is **exactly 1**. `FinishOperating` outputs the item, then repeats (`ResetRemainingInputs`) or clears the recipe.
+- On load, `OnSerialize` restores `m_FirstOperatingHeartbeat = -(beats done)`, which assumes `HeartbeatCount` restarts at 0. If it doesn't, beats left drops below 1 at once and the craft never finishes. `TryBeginOperating` then waits forever for an item in the consume slot, which is already in the operate slot.
+
+Fix in 1.1.1-dev (**unstick**):
+
+- When a machine has a recipe, no inputs remaining, is not operating, has an empty consume slot and an empty `outputQueue` for 10 s, the mod shifts `m_FirstOperatingHeartbeat` so that 2 beats are left.
+- The game then finishes the craft itself on the next heartbeat, and repeat carries on. No free items: the inputs were already consumed.
+- Log: `unstick: '…' had all its inputs but its craft timer was lost (beats left N); finishing the craft.`
+- ❓ To check in game: go far away with a fabricator on repeat, come back, and see whether it carries on (and whether `unstick` shows in the log).

@@ -51,7 +51,7 @@ public class TechRouter
         m_LastHeartbeat = hb;
 
         foreach (ModuleItemConsume m in m_Tech.blockman.IterateBlockComponents<ModuleItemConsume>())
-            if (m != null) { PullFor(m); WatchProgress(m, now); }
+            if (m != null) { PullFor(m); WatchProgress(m, now); Unstick(m, now); }
 
         if (now >= m_NextSummary)
         {
@@ -201,6 +201,60 @@ public class TechRouter
     void WrapHandlers()
     {
         m_Wrapped += DedupSearchHandler.WrapAll(m_Tech);
+    }
+
+    // ------------------------------------------------------------------ crafts stuck after a reload
+    // 1.1.1-dev. Seen in game: a fabricator on repeat, left alone far away, came back with every
+    // input at 1/1 and never produced again. From the IL (ModuleItemConsume):
+    //  - TryBeginOperating moves the last input into the operate slot and sets
+    //    m_FirstOperatingHeartbeat; OnOperate calls FinishOperating only on the heartbeat where
+    //    OperatingBeatsLeft (= m_FirstOperatingHeartbeat + recipe beats - HeartbeatCount) is
+    //    exactly 1;
+    //  - loading the block restores m_FirstOperatingHeartbeat as -(beats already done), which
+    //    assumes the tech's HeartbeatCount restarts at 0. If it doesn't, beats left goes straight
+    //    below 1, FinishOperating never runs, and TryBeginOperating waits forever for an input in
+    //    the consume slot (that input is already in the operate slot).
+    // Fix: a machine with a recipe, nothing left to receive, not operating, an empty consume slot
+    // and nothing queued for output, for UnstickSeconds, gets its timer set to 2 beats left: the
+    // game then finishes the craft itself on the next heartbeat (repeat mode carries on).
+    const float UnstickSeconds = 10f;
+    static readonly FieldInfo s_Progress = typeof(ModuleItemConsume).GetField("m_ConsumeProgress", Any);
+    static readonly FieldInfo s_FirstOperatingHeartbeat = typeof(ModuleItemConsume).GetField("m_FirstOperatingHeartbeat", Any);
+    static readonly FieldInfo s_Consume = typeof(ModuleItemConsume).GetField("m_Consume", Any);
+    static readonly MethodInfo s_BeatsLeft = typeof(ModuleItemConsume).GetMethod("get_OperatingBeatsLeft", Any);
+    readonly Dictionary<int, float> m_StuckSince = new Dictionary<int, float>();
+
+    void Unstick(ModuleItemConsume m, float now)
+    {
+        int id = m.GetInstanceID();
+        if (!LooksStuck(m)) { m_StuckSince.Remove(id); return; }
+        float since;
+        if (!m_StuckSince.TryGetValue(id, out since)) { m_StuckSince[id] = now; return; }
+        if (now - since < UnstickSeconds) return;
+        m_StuckSince[id] = now;   // try again later if it is still stuck
+        try
+        {
+            int beatsLeft = (int)s_BeatsLeft.Invoke(m, null);
+            int first = (int)s_FirstOperatingHeartbeat.GetValue(m);
+            // beatsLeft = first + beats - heartbeat, so adding (2 - beatsLeft) gives 2 beats left
+            s_FirstOperatingHeartbeat.SetValue(m, first + (2 - beatsLeft));
+            m_Mod.Log("unstick: " + BlockName(m) + " had all its inputs but its craft timer was lost (beats left " + beatsLeft + "); finishing the craft.");
+        }
+        catch (Exception e) { m_Mod.LogError("unstick", e); }
+    }
+
+    static bool LooksStuck(ModuleItemConsume m)
+    {
+        if (s_Progress == null || s_FirstOperatingHeartbeat == null || s_Consume == null || s_BeatsLeft == null) return false;
+        if (m.Recipe == null || m.IsOperating) return false;
+        List<ItemTypeInfo> remaining = m.InputsRemaining;
+        if (remaining == null || remaining.Count > 0) return false;
+        ModuleItemConsume.Progress p = (ModuleItemConsume.Progress)s_Progress.GetValue(m);
+        if (p.outputQueue != null && p.outputQueue.Count > 0) return false;
+        ModuleItemHolder.StackHandle consume = s_Consume.GetValue(m) as ModuleItemHolder.StackHandle;
+        if (consume == null || consume.stack == null || consume.stack.items.Count > 0) return false;
+        if (m.block == null || m.block.tank == null) return false;
+        return true;
     }
 
     bool SomeoneMakes(ItemTypeInfo type)
