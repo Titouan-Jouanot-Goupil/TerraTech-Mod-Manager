@@ -417,3 +417,9 @@ Fix in 1.1.1-dev (**unstick**):
   cut off at 1,000,000 steps, which saw only part of the base.
 - Earlier runs hid this whenever the player changed a craft or a block (`OnCraftingSetupChanged` dirties the search).
 - Fix: after a router's first wrap, call `ItemListRequest.FlagStructureAsDirty` on every machine of the tech, so each search is rebuilt with the dedupe.
+
+## 1.2.0 (release, 2026-11-21)
+
+1.1.5-dev passed the player's stress test, with components made in parallel. Remaining spikes: one search rebuild each
+(about 100,000 steps vs 1,000,000 vanilla), only after loading, starting a craft or placing a block.
+Possible next step if needed: dedupe belts once per search context (drop the previous stack from the key); risky, needs a stress test.

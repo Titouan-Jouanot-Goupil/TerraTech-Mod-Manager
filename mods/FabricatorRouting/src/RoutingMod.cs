@@ -1,8 +1,9 @@
-// FabricatorRouting 1.1.0: helps the game's own item routing on big bases.
+// FabricatorRouting 1.2.0: helps the game's own item routing on big bases.
 //  - Machines missing inputs force-pull them from the conveyors next to them (TechRouter).
 //  - Machines stuck on the same missing inputs get an idle factory ordered to make them.
 //  - The game's item search no longer re-walks the same conveyors until its 1,000,000-step cap
 //    ("Recursion error in item list request search", 3+ s frames): see SearchDedup.cs.
+//  - 1.2.0: one search branch per factory/filter, crafts finished after a reload, searches rebuilt once the mod starts.
 // Design: docs/routing-design.md. No Harmony: public game hooks and reflection only.
 // C# 5 only (the compiler built into Windows): no $"", no ?., no => members.
 
