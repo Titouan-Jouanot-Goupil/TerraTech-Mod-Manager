@@ -398,3 +398,14 @@ Fix in 1.1.1-dev (**unstick**):
   was ordered from a sibling without the green silo, and the ore was never requested.
 - Fix: converters and filters are expanded once per filter/factory context (key: holder, no previous stack),
   so a single pipe holds everything behind them.
+
+## 1.1.3-dev run → 1.1.4-dev: black ore never requested, components started by hand
+
+- Nudge line: factory (-3,7,-5) missing Chunk 9 (CarbiusBrick); ore Chunk 8: silos 172 (asked 0). Searches got lighter (37,569 expansions vs 110,188).
+- From the IL:
+  - `ModuleItemConsume.HandleExpandSearch` pushes a converter only when the search enters by `m_Output.stack`
+    (and `m_CanHonourRequests`); from any other stack it returns None.
+  - `ModuleItemFilter` pushes a filter unless the search came from `PullFromStack`.
+- 1.1.3-dev bug: the once-per-context key (holder) also counted those do-nothing arrivals. A refinery or factory first touched
+  from its input side was then skipped when the search reached its output, so it was never ordered.
+- Fix: arrivals that open no pipe go straight to the game's handler and are not counted. Only pipe-opening arrivals use the once-per-context key.

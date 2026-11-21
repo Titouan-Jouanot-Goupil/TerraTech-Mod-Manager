@@ -61,7 +61,16 @@ public class DedupSearchHandler : ItemSearchHandler
 
     public void HandleExpandSearch(ItemSearcher builder, ModuleItemHolder.Stack entryStack, ModuleItemHolder.Stack prevStack, out ItemSearchAvailableItems availItems)
     {
-        if (Enabled && entryStack != null && FirstVisit(builder as ItemListRequest, entryStack, prevStack, Inner is ModuleItemConsume || Inner is ModuleItemFilter))
+        bool opensPipe = OpensPipe(entryStack, prevStack);
+        if (Enabled && entryStack != null && !opensPipe && (Inner is ModuleItemConsume || Inner is ModuleItemFilter))
+        {
+            // 1.1.4-dev: an arrival that opens no pipe (refinery reached from its input side,
+            // filter reached from its pull stack) does nothing in the game's code: let it through
+            // and don't count it, or it would block the real arrival later (1.1.3-dev bug).
+            Inner.HandleExpandSearch(builder, entryStack, prevStack, out availItems);
+            return;
+        }
+        if (Enabled && entryStack != null && FirstVisit(builder as ItemListRequest, entryStack, prevStack, opensPipe))
         {
             Expanded++;
             Inner.HandleExpandSearch(builder, entryStack, prevStack, out availItems);
@@ -83,6 +92,33 @@ public class DedupSearchHandler : ItemSearchHandler
     // missing raw ore counts as fine, so it ordered the refinery from a sibling without the green
     // ore silo and never asked for the ore ("silos 221 (asked 0)"). Converters and filters are
     // now expanded once per context (key: holder, no previous stack), so one pipe holds it all.
+    // From the IL: ModuleItemConsume.HandleExpandSearch pushes a converter only when the search
+    // enters by its output stack (m_Output.stack) and it can honour requests; ModuleItemFilter
+    // pushes a filter unless the search came from its pull stack (PullFromStack).
+    static readonly FieldInfo s_Output = typeof(ModuleItemConsume).GetField("m_Output", Any);
+    static FieldInfo s_HandleStack;
+    static readonly MethodInfo s_PullFromStack = typeof(ModuleItemFilter).GetMethod("get_PullFromStack", Any);
+
+    bool OpensPipe(ModuleItemHolder.Stack entry, ModuleItemHolder.Stack prev)
+    {
+        if (entry == null) return false;
+        ModuleItemConsume c = Inner as ModuleItemConsume;
+        if (c != null)
+        {
+            object handle = s_Output != null ? s_Output.GetValue(c) : null;
+            if (handle == null) return false;
+            if (s_HandleStack == null) s_HandleStack = handle.GetType().GetField("stack", Any);
+            return s_HandleStack != null && ReferenceEquals(s_HandleStack.GetValue(handle), entry);
+        }
+        ModuleItemFilter f = Inner as ModuleItemFilter;
+        if (f != null)
+        {
+            object pull = s_PullFromStack != null ? s_PullFromStack.Invoke(f, null) : null;
+            return pull == null || !ReferenceEquals(pull, prev);
+        }
+        return false;
+    }
+
     static bool FirstVisit(ItemListRequest req, ModuleItemHolder.Stack entry, ModuleItemHolder.Stack prev, bool oncePerContext)
     {
         if (req == null || s_RequestId == null || s_CurNode == null) return true;
