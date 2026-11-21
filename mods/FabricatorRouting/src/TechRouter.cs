@@ -199,9 +199,28 @@ public class TechRouter
     // 1.0.3-dev "hold" (which kept old searches, and a fabricator stopped asking the network).
     int m_Wrapped;
 
+    // 1.1.5-dev: the game searches as soon as the save loads, before the first tech scan (every
+    // 2 s) wraps the handlers. Those vanilla searches hit the 1,000,000-step cap ("Recursion
+    // error" x4 in the log), so each fabricator kept a CUT-OFF search for the whole session
+    // (nothing dirtied it: "searches 0"): components ordered one at a time, the last one never.
+    // So after this router's first wrap, flag every machine's search dirty: it is rebuilt with the dedupe.
+    bool m_Rebuilt;
+    static readonly MethodInfo s_FlagDirty = typeof(ItemListRequest).GetMethod("FlagStructureAsDirty", Any);
+
     void WrapHandlers()
     {
         m_Wrapped += DedupSearchHandler.WrapAll(m_Tech);
+        if (m_Rebuilt || s_FlagDirty == null || s_ItemListRequest == null) return;
+        m_Rebuilt = true;
+        int n = 0;
+        foreach (ModuleItemConsume m in m_Tech.blockman.IterateBlockComponents<ModuleItemConsume>())
+        {
+            object req = m != null ? s_ItemListRequest.GetValue(m) : null;
+            if (req == null) continue;
+            s_FlagDirty.Invoke(req, null);
+            n++;
+        }
+        m_Mod.Log("asked " + n + " machines to rebuild their item search with the fix (searches made before the mod started were cut off).");
     }
 
     // ------------------------------------------------------------------ crafts stuck after a reload

@@ -409,3 +409,11 @@ Fix in 1.1.1-dev (**unstick**):
 - 1.1.3-dev bug: the once-per-context key (holder) also counted those do-nothing arrivals. A refinery or factory first touched
   from its input side was then skipped when the search reached its output, so it was never ordered.
 - Fix: arrivals that open no pipe go straight to the game's handler and are not counted. Only pipe-opening arrivals use the once-per-context key.
+
+## 1.1.4-dev run → 1.1.5-dev: components ordered one at a time, last one never made
+
+- Log: four "Recursion error in item list request search" right after the save loaded, before "routing tech" (the first tech
+  scan is 2 s in). Then `searches 0` all session: nothing dirtied the structures, so the fabricator kept a vanilla search
+  cut off at 1,000,000 steps, which saw only part of the base.
+- Earlier runs hid this whenever the player changed a craft or a block (`OnCraftingSetupChanged` dirties the search).
+- Fix: after a router's first wrap, call `ItemListRequest.FlagStructureAsDirty` on every machine of the tech, so each search is rebuilt with the dedupe.
