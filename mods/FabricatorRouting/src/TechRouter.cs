@@ -310,8 +310,10 @@ public class TechRouter
             {
                 if (f == null || !f.ConvertsToType(type)) continue;
                 RecipeTable.Recipe r = f.GetRecipeProducing(type);
-                sb.Append("; maker ").Append(BlockName(f)).Append(f.Recipe != null ? " busy" : " idle");
-                if (f.Recipe != null && f.InputsRemaining != null) sb.Append(" missing ").Append(f.InputsRemaining.Count);
+                // (a refinery or other non-manual machine never has a "current recipe": it takes
+                // every order, so busy/idle only means something for one-recipe machines)
+                sb.Append("; maker ").Append(BlockName(f));
+                if (f.Recipe != null && f.InputsRemaining != null) sb.Append(" busy missing ").Append(f.InputsRemaining.Count);
                 if (r != null && r.m_InputItems != null)
                     foreach (RecipeTable.Recipe.ItemSpec spec in r.m_InputItems)
                         if (spec != null && spec.m_Item != null) { sb.Append("; input ").Append(spec.m_Item); AppendWhere(sb, spec.m_Item, false); }

@@ -61,7 +61,7 @@ public class DedupSearchHandler : ItemSearchHandler
 
     public void HandleExpandSearch(ItemSearcher builder, ModuleItemHolder.Stack entryStack, ModuleItemHolder.Stack prevStack, out ItemSearchAvailableItems availItems)
     {
-        if (Enabled && entryStack != null && FirstVisit(builder as ItemListRequest, entryStack, prevStack))
+        if (Enabled && entryStack != null && FirstVisit(builder as ItemListRequest, entryStack, prevStack, Inner is ModuleItemConsume || Inner is ModuleItemFilter))
         {
             Expanded++;
             Inner.HandleExpandSearch(builder, entryStack, prevStack, out availItems);
@@ -76,7 +76,14 @@ public class DedupSearchHandler : ItemSearchHandler
         availItems = ItemSearchAvailableItems.None;
     }
 
-    static bool FirstVisit(ItemListRequest req, ModuleItemHolder.Stack entry, ModuleItemHolder.Stack prev)
+    // 1.1.3-dev: a factory/refinery (PushConverter) or filter (PushFilter) opens a NEW pipe each
+    // time it is expanded, i.e. once per previous stack. With the dedupe, the stacks behind it
+    // were then split between those sibling pipes (each belt goes to whichever pipe reached it
+    // first). The game's build pass takes the first sibling that works, and in the partial pass a
+    // missing raw ore counts as fine, so it ordered the refinery from a sibling without the green
+    // ore silo and never asked for the ore ("silos 221 (asked 0)"). Converters and filters are
+    // now expanded once per context (key: holder, no previous stack), so one pipe holds it all.
+    static bool FirstVisit(ItemListRequest req, ModuleItemHolder.Stack entry, ModuleItemHolder.Stack prev, bool oncePerContext)
     {
         if (req == null || s_RequestId == null || s_CurNode == null) return true;
         int id = (int)s_RequestId.GetValue(null);
@@ -99,7 +106,7 @@ public class DedupSearchHandler : ItemSearchHandler
         int ctx = ContextOf(pipe);
         HashSet<Visit> seen;
         if (!s_Seen.TryGetValue(ctx, out seen)) { seen = new HashSet<Visit>(); s_Seen[ctx] = seen; }
-        bool first = seen.Add(new Visit(entry, prev));
+        bool first = oncePerContext ? seen.Add(new Visit(entry.myHolder, null)) : seen.Add(new Visit(entry, prev));
         if (first) s_ThisSearch++;
         return first;
     }

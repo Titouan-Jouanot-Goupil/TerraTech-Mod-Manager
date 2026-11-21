@@ -382,3 +382,19 @@ Fix in 1.1.1-dev (**unstick**):
 - Not found yet: whether the ore was never requested (search/build side) or requested and blocked (route side).
   1.1.2-dev adds to every nudge line, per missing type: count in silos and on belts, how many the game asked for,
   the silo item's next hop, the factory that makes it (idle/busy), and the same counts for that factory's inputs.
+
+## 1.1.2-dev run → 1.1.3-dev (post-1.1.0): green ore never requested
+
+- Nudge line: factory (0,7,-5) missing Chunk 19 (ErudianCrystal); ore Chunk 18 (EruditeShard): silos 221 (asked 0), belts 13 (asked 0).
+  Red-orange (IgnianCrystal) from the same refinery was delivered.
+- From the IL:
+  - Only manual machines search (`ThisConsumerMakingAnyItemRequests`: `m_ManualControl` and player requester).
+    The fabricator's one search orders the whole chain every heartbeat.
+  - A non-manual machine (refinery) has no current recipe, and `CanAcceptRecipeRequest` is always true for it.
+  - A converter (`ModuleItemConsume.HandleExpandSearch` → `PushConverter`) or filter (`PushFilter`) opens a new pipe
+    each time it is expanded, i.e. once per previous stack.
+- Cause: with the dedupe, the stacks behind a refinery were split between those sibling pipes (first arrival wins per belt).
+  The build pass uses the first sibling that works. In the partial pass a missing raw ore counts as fine, so the refinery
+  was ordered from a sibling without the green silo, and the ore was never requested.
+- Fix: converters and filters are expanded once per filter/factory context (key: holder, no previous stack),
+  so a single pipe holds everything behind them.
