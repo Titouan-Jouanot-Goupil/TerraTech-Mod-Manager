@@ -187,6 +187,7 @@ public class TechRouter
             }
             if (maker != null) anyProgressPossible = true;
             report.Append(maker != null ? " (asked " + BlockName(maker) + ")" : " (no idle machine can make it)");
+            AppendWhere(report, type, true);
         }
 
         m_Mod.Log(report.Append('.').ToString());
@@ -266,6 +267,58 @@ public class TechRouter
                 if (spec != null && spec.m_Item == type) return true;
         }
         return false;
+    }
+
+    // 1.1.2-dev diagnostic for stalls ("the refinery doesn't take green and red-orange out of the
+    // silo"). A silo only releases an item toward the next hop the game assigned to it
+    // (ModuleItemStore.CanReleaseItem → TechHolders.GetRequestedItemNextHop), and an item gets
+    // one only when a machine's search asks for it. So for each missing type, log how many sit in
+    // silos and on belts, and how many of those the game has asked for. For a type a factory
+    // makes (refined chunk, component), also log the factory and the same for its inputs.
+    void AppendWhere(StringBuilder sb, ItemTypeInfo type, bool withMakers)
+    {
+        int inSilo = 0, siloAsked = 0, onBelt = 0, beltAsked = 0;
+        string hop = null;
+        TechHolders holders = m_Tech.Holders;
+        foreach (ModuleItemHolder h in m_Tech.blockman.IterateBlockComponents<ModuleItemHolder>())
+        {
+            if (h == null) continue;
+            bool silo = h.GetComponent<ModuleItemStore>() != null;
+            if (!silo && h.Conveyor == null) continue;
+            foreach (ModuleItemHolder.Stack s in h.Stacks)
+            {
+                if (s == null) continue;
+                foreach (Visible v in s.items)
+                {
+                    if (v == null || v.m_ItemType == null || v.m_ItemType != type) continue;
+                    bool asked = holders != null && holders.IsItemRequested(v);
+                    if (silo) { inSilo++; if (asked) siloAsked++; } else { onBelt++; if (asked) beltAsked++; }
+                    if (asked && silo && hop == null)
+                    {
+                        ModuleItemHolder.Stack next = holders.GetRequestedItemNextHop(v);
+                        hop = next != null && next.myHolder != null && next.myHolder.block != null ? next.myHolder.block.name : "none";
+                    }
+                }
+            }
+        }
+        sb.Append(" [silos ").Append(inSilo).Append(" (asked ").Append(siloAsked);
+        if (hop != null) sb.Append(", next hop ").Append(hop);
+        sb.Append("), belts ").Append(onBelt).Append(" (asked ").Append(beltAsked).Append(")");
+        if (withMakers)
+        {
+            foreach (ModuleItemConsume f in m_Tech.blockman.IterateBlockComponents<ModuleItemConsume>())
+            {
+                if (f == null || !f.ConvertsToType(type)) continue;
+                RecipeTable.Recipe r = f.GetRecipeProducing(type);
+                sb.Append("; maker ").Append(BlockName(f)).Append(f.Recipe != null ? " busy" : " idle");
+                if (f.Recipe != null && f.InputsRemaining != null) sb.Append(" missing ").Append(f.InputsRemaining.Count);
+                if (r != null && r.m_InputItems != null)
+                    foreach (RecipeTable.Recipe.ItemSpec spec in r.m_InputItems)
+                        if (spec != null && spec.m_Item != null) { sb.Append("; input ").Append(spec.m_Item); AppendWhere(sb, spec.m_Item, false); }
+                break;
+            }
+        }
+        sb.Append(']');
     }
 
     // Block names are per type ("GSO_ComponentFactory_323"), so add the position on the tech.

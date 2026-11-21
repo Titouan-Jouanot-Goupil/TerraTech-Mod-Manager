@@ -367,3 +367,18 @@ Fix in 1.1.1-dev (**unstick**):
 - The game then finishes the craft itself on the next heartbeat, and repeat carries on. No free items: the inputs were already consumed.
 - Log: `unstick: '…' had all its inputs but its craft timer was lost (beats left N); finishing the craft.`
 - ❓ To check in game: go far away with a fabricator on repeat, come back, and see whether it carries on (and whether `unstick` shows in the log).
+
+## 1.1.1-dev long run → 1.1.2-dev: refinery not fed from silos (diagnostic build)
+
+- The 1.1.1-dev unstick worked in game: on reload, two machines had "beats left -45" and were finished.
+- Report: after a long run, green and red-orange ore stayed in the silos and the refinery made nothing.
+- Log: the refinery `GSO_Refinery_222` (-15,4,6) was never "stuck" itself (no recipe waiting on ore). The
+  component factory (0,7,-5) was stuck on Chunk 15/19 and the nudge asked the refinery right before the session ended.
+- From the IL:
+  - A silo's search handler is trivial: expand always says "Processed", collect offers all items. The dedupe can't hide silo contents.
+  - `LookForItems` rebuilds the structure only when dirty (`OnCraftingSetupChanged`), but collects items fresh every call: a stale structure can't hide new ore.
+  - A silo releases an item only to `TechHolders.GetRequestedItemNextHop(item)`, set when a search's build pass requests it.
+  - Build pass: strict pass, then a partial pass where missing raw chunks are allowed. A converter is used once per pass.
+- Not found yet: whether the ore was never requested (search/build side) or requested and blocked (route side).
+  1.1.2-dev adds to every nudge line, per missing type: count in silos and on belts, how many the game asked for,
+  the silo item's next hop, the factory that makes it (idle/busy), and the same counts for that factory's inputs.
