@@ -1,4 +1,4 @@
-// FabricatorRouting 1.2.6-dev: helps the game's own item routing on big bases.
+// FabricatorRouting 1.3.0: helps the game's own item routing on big bases.
 //  - Machines missing inputs force-pull them from the conveyors next to them (TechRouter).
 //  - Machines stuck on the same missing inputs get an idle factory ordered to make them.
 //  - The game's item search no longer re-walks the same conveyors until its 1,000,000-step cap
@@ -8,6 +8,7 @@
 //  - 1.2.2-dev: no factory cut at the root (it stopped orders after a reload); stuck lines show each factory's state.
 //  - 1.2.5-dev: GameFixes (Harmony): autosave every 5 minutes, Tech Manager thumbnails no longer log ~1,800 errors.
 //  - 1.2.6-dev: dev tools removed (spike recorder, profiler).
+//  - 1.3.0: release of the above (lighter search rebuilds, 5 min autosave, quiet Tech Manager).
 // Design: docs/routing-design.md. Routing uses public game hooks and reflection; Harmony only for GameFixes.
 // C# 5 only (the compiler built into Windows): no $"", no ?., no => members.
 

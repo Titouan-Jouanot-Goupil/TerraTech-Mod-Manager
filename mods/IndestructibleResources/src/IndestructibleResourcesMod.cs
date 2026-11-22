@@ -1,4 +1,4 @@
-// IndestructibleResources: loose resource chunks (ore, refined chunks, crystals lying on the
+// IndestructibleResources 1.0.0: loose resource chunks (ore, refined chunks, crystals lying on the
 // ground, on belts or in silos) can't be destroyed by shooting them. Rocks, trees and crystal
 // nodes still break and drop chunks, so mining works as usual.
 //

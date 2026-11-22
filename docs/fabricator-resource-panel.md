@@ -1,4 +1,4 @@
-# FabricatorResourcePanel
+# FabricatorResourcePanel (release 1.0.0, 2026-11-22)
 
 In a fabricator's "FABRICATION DE BLOC" screen (and a component factory's recipe screen), the selected item's
 description also lists the base resources one craft needs, how many the base holds, and whether that's enough.

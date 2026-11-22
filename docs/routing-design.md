@@ -486,3 +486,9 @@ Possible next step if needed: dedupe belts once per search context (drop the pre
 - Result: no frame over 80 ms for 6 minutes between autosaves; heap growth 12 MB/min (was 112). One autosave
   (~135–360 ms) every 5 minutes is what's left, plus GC roughly every 40 minutes instead of every 4.
 - 1.2.6-dev: dev tools removed (SpikeWatch, GameProfiler, routing-off switch).
+
+## 1.3.0 (release, 2026-11-22)
+
+1.2.6-dev released after the player's play test: a few small spikes remain, "not a problem to play". Contents: plain
+blocks don't rebuild searches, useless factory branches cut, autosave every 5 minutes, Tech Manager thumbnails muted,
+factory state in stuck lines. Harmony 2.4.3 ships next to the mod DLL.

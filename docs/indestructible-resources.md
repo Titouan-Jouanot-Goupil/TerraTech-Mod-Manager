@@ -1,4 +1,4 @@
-# IndestructibleResources
+# IndestructibleResources (release 1.0.0, 2026-11-22)
 
 Loose resource chunks (on the ground, on belts, in silos) can't be destroyed by shooting them. Rocks, trees and crystal
 nodes still break and drop chunks.

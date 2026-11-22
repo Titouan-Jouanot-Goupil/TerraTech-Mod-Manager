@@ -1,4 +1,4 @@
-// FabricatorResourcePanel (0.2.0-dev: lines read have / need, with the resource icon on the left): in a fabricator's "FABRICATION DE BLOC" screen (and a component
+// FabricatorResourcePanel 1.0.0 (lines read have / need, with the resource icon on the left): in a fabricator's "FABRICATION DE BLOC" screen (and a component
 // factory's recipe screen), the selected item's description also lists every BASE resource one
 // craft needs, how many the base holds, and whether that's enough.
 //
