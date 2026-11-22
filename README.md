@@ -1,33 +1,44 @@
 # TerraTech Mod Manager
 
-Turns personal TerraTech code mods on and off with one double-click. It builds each mod (DLL + the `_bundle` file TerraTech needs, without Unity) and copies it into `TerraTech\LocalMods`. It only ever removes files it installed itself.
+Personal TerraTech code mods and a one-double-click manager that turns them on and off. The manager builds each mod (DLL, plus the `_bundle` file TerraTech needs, without Unity) and copies it into `TerraTech\LocalMods`. It only ever removes files it installed itself.
 
-| Part | Tech |
+Mods: **Fabricator Routing** 1.3.0 (fabricator item delivery and lag fixes), **Indestructible Resources** 1.0.0 (loose chunks survive gunfire), **Fabricator Resource Panel** 1.0.0 (base resources needed per craft, shown in the fabricator screen).
+
+## Technologies
+
+| Category | Technology |
 |---|---|
 | Manager | PowerShell 5.1 (`ModManager.ps1`, ships with Windows) |
-| Mods | C# 5, compiled with the `csc.exe` built into Windows |
+| Mods | C# 5, compiled with the `csc.exe` built into Windows, against the game's Unity 2018.4 assemblies |
+| Game patching | Harmony 2.4.3 (net472, `mods/_lib/0Harmony.dll`) |
 | Bundle writer | `tools/TTBundle.cs`, loaded with `Add-Type` |
 
-## Run
+## How to run
 
-Double-click **`Mod Manager.bat`**, type a mod's number to turn it ON or OFF, `U` to rebuild changed mods. Quit the game first.
+Quit the game before changing mods.
 
-From a terminal:
+### Dev
 
-```bash
+Double-click **`Mod Manager.bat`**: type a mod's number to turn it ON or OFF, `U` to rebuild and reinstall mods whose source changed.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File ModManager.ps1 -Action Update
+```
+
+### Prod
+
+Turn a mod on (builds and installs it into the game):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File ModManager.ps1 -Action Enable -Name FabricatorRouting
+```
+
+### Test
+
+No automated tests: mods are tested in game (see README-LARGE.md). Check build state with:
+
+```powershell
 powershell -ExecutionPolicy Bypass -File ModManager.ps1 -Action List
 ```
 
-```bash
-powershell -ExecutionPolicy Bypass -File ModManager.ps1 -Action Enable -Name FabricatorRefresh
-```
-
-States: `ON` installed and up to date · `OFF` not installed · `OUTDATED` source changed, `U` reinstalls · `MODIFIED` installed files were edited in the game · `BROKEN` compile error or bad `mod.json` (reason shown) · `CONFLICT` a folder the manager didn't install is in the way.
-
-## Mods
-
-- **FabricatorRefresh** (`mods/FabricatorRefresh`): when a fabricator with a recipe has been waiting with no progress for 12 s, it resets that tech's item routes and the fabricators' cached conveyor paths, then makes them ask for their items again. This automates the "re-add the fabricator" workaround. It treats the symptom, not the cause.
-
-New mod: copy `mods/_template` to `mods/<ModName>`, edit `mod.json` and `src/`.
-
-How TerraTech modding works here, and what has been checked: [docs/modding-terratech.md](docs/modding-terratech.md).
+Full documentation: [README-LARGE.md](README-LARGE.md).
