@@ -423,3 +423,66 @@ Fix in 1.1.1-dev (**unstick**):
 1.1.5-dev passed the player's stress test, with components made in parallel. Remaining spikes: one search rebuild each
 (about 100,000 steps vs 1,000,000 vanilla), only after loading, starting a craft or placing a block.
 Possible next step if needed: dedupe belts once per search context (drop the previous stack from the key); risky, needs a stress test.
+
+## 1.2.1-dev: smaller and fewer search rebuilds
+
+- Measured on 1.2.0: a rebuild is ~389,000 expansions in 1,237 filter/factory contexts, with only ~1% repeats skipped.
+  Each context already walks each belt about once, so dropping the previous stack from the key would save little.
+  The cost is the number of contexts.
+- What rebuilds a search (IL scan of every method): only `TechHolders.CraftingSetupChanged`, sent by
+  `TechHolders.OnBlockAddedOrRemoved` (subscribed to the tech's `AttachEvent`/`DetachEvent`: any block),
+  `ModuleItemConveyor.FlipLoopDirection` and `ModuleItemFilter.Internal_SetAcceptMode`. Starting a craft does not.
+- Fix 1: the router replaces the game's attach/detach handler with its own. Blocks with a `ModuleItemHolder` or
+  `ModuleRecipeProvider` go through as before. For other blocks, the game's handler still runs (it re-places the stack
+  arrows) with `CraftingSetupChanged` swapped for an empty event, so no search is dirtied. The game's handler is put back
+  on shutdown. On tech recycle (`TankRecycledEvent`) ours is removed and the game's handler is left alone, because the game
+  unsubscribes it and checks the events are empty.
+- Fix 2: factory branches that can never be used are cut. The build pass only asks a factory branch for items its
+  parent needs. Needed set: the root uses the searching machine's recipe inputs; a factory uses the inputs of its recipes
+  whose output the parent needs; a filter uses its parent's set. A factory with no recipe making a needed item answers
+  like a factory that can't take orders (`ProcessedAndNonProcessed`, no branch). Unknown recipes mean no cut.
+- Log: the 30 s summary adds "useless factory branches cut" and how many placed/removed blocks were logistics vs plain.
+
+## 1.2.1-dev run → 1.2.2-dev
+
+- Rebuilds fell from ~389,000 to ~18,000 expansions (58 contexts, 301 factory branches cut).
+- After the player came back (base unloaded, then reloaded, crafts unstuck), the fabricator's search ordered nothing.
+  The nudge ordered idle factories, but the game cancelled them on the next heartbeat. From the IL
+  (`ModuleItemConsume.OnHeartbeat`): a requester-2 recipe with inputs still missing is cancelled whenever the requester
+  didn't ask again this heartbeat. Suspect: the cut at the root used the fabricator's `GetAllRecipes`, which may not hold
+  the block being made (a GeoCorp battery on the HE fabricator). The cut is now applied only under factories.
+- Diagnostic: when no idle machine can make a type, the stuck line lists each machine that could, with its recipe,
+  requester, repeat, missing count, operating, beats left, heartbeats since last asked, and whether it would accept.
+- Triple lag spikes: possibly remote play. Also, `ManScreenshot.RenderTechImage` (respawn screen, tech manager,
+  snapshots, invader screen) spawns a copy of the tech, and `ModuleItemHolder.OnSerialize` logs an error with a stack
+  trace for each held item (`LookupSerializedVisible` fails), ~700 per render on this base.
+
+## 1.2.2-dev run → 1.2.3-dev: finding the remaining spikes
+
+- Stress test passed. After load: 0 search rebuilds all session; 1–9 "plain" block events per 30 s were kept from
+  rebuilding. So the remaining spikes are not the item search.
+- The thumbnail error bursts (~1,800 errors each) follow `UITechManagerHUD.Show`: opening the Tech Manager renders every
+  tech. It only costs when that screen opens.
+- 1.2.3-dev adds `SpikeWatch` (dev only, remove on release). For each frame over 80 ms it logs the time since the
+  previous spike, GC collections and heap size, item heartbeats, search steps, block events, and how many lines the
+  game logged in that frame.
+
+## 1.2.4-dev to 1.2.6-dev: what the remaining spikes were
+
+- Tooling: Harmony 2.4.3 (net472, `mods/_lib/0Harmony.dll`) is shipped next to the mod through mod.json `references`
+  (ModManager.ps1 compiles against it and copies it). `HarmonyLoader` resolves it from the mod folder.
+- 1.2.4-dev profiler (dev only): Harmony prefix/postfix timers on 90 per-frame game methods (Man*/Mode* Update,
+  Tank, TechHolders, TileManager, save and screenshot paths). Findings in ClaudeSandbox:
+  - The ~135 ms spike every 60.1 s was `ManSaveGame.Save`, i.e. the autosave (`ManGameMode.UpdateAutoSaveMode`). It
+    makes 25–32 MB of garbage per save: heap +112 MB/min with saves vs +28 MB/min without, so the autosave also
+    drove most of the 300–800 ms garbage collections.
+  - The game has no menu option: `ManGameMode.SetAutoSaveTime` is public but never called, so the interval is the
+    default 60 s (raised only by `QualitySettingsExtended.MinimumAutoSaveTime`).
+  - The mod's own cost is ~0.1 ms a frame. Load-time freezes (`ManMods.Update` 3 s, `Tank.Update` 6.5 s) happen once.
+- 1.2.5-dev `GameFixes` (permanent):
+  - Autosave every 5 minutes (the player's choice), set once ManGameMode exists, and restored on unload.
+  - Harmony prefix and finalizer on `ManScreenshot.CreateRenderableTech` mute `Debug.unityLogger` while the
+    thumbnail copy is built. Opening the Tech Manager went from ~1,800 errors and a freeze to 0 errors, no spike.
+- Result: no frame over 80 ms for 6 minutes between autosaves; heap growth 12 MB/min (was 112). One autosave
+  (~135–360 ms) every 5 minutes is what's left, plus GC roughly every 40 minutes instead of every 4.
+- 1.2.6-dev: dev tools removed (SpikeWatch, GameProfiler, routing-off switch).

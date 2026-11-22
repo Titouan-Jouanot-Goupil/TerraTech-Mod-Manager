@@ -156,11 +156,15 @@ function Get-CodeBuild($mod) {
     $tool = Join-Path $here 'tools\TTBundle.cs'
     $template = Join-Path $script:game (Get-Opt $cfg 'bundle_template' 'TerraTechWin64_Data\StreamingAssets\population.default')
     $version = ($mod.Version -replace '^v', '')
+    # extra assemblies from mod.json "references" (paths relative to the mod folder, e.g. ../_lib/0Harmony.dll):
+    # compiled against and shipped next to the mod DLL
+    $extra = @(); foreach ($r in @(Get-Opt $mod.Meta 'references' @())) { $p = Join-Path $mod.Source $r; if (-not (Test-Path $p)) { throw "reference not found: $r" }; $extra += (Resolve-Path $p).Path }
 
     # cache key: sources, version, bundle writer, references list
     $sb = New-Object Text.StringBuilder
     foreach ($f in $sources) { [void]$sb.Append((Get-RelPath $mod.Source $f.FullName) + '=' + (Get-FileHash $f.FullName -Algorithm SHA256).Hash + ';') }
     [void]$sb.Append("version=$version;refs=$($refs -join ',');tool=" + (Get-FileHash $tool -Algorithm SHA256).Hash)
+    foreach ($e in $extra) { [void]$sb.Append(";extra=" + (Get-FileHash $e -Algorithm SHA256).Hash) }
     $key = [BitConverter]::ToString((New-Object Security.Cryptography.SHA256Managed).ComputeHash([Text.Encoding]::UTF8.GetBytes($sb.ToString()))) -replace '-', ''
     $out = Join-Path $buildRoot $mod.Name
     $stamp = Join-Path $out '.key'
@@ -182,6 +186,7 @@ function Get-CodeBuild($mod) {
     }
     $cscArgs = @('/noconfig', '/nologo', '/nostdlib+', '/target:library', '/optimize+', '/nowarn:1685', "/out:$(Join-Path $out ($mod.Name + '.dll'))")
     foreach ($r in $refs) { $cscArgs += "/r:$(Join-Path $managed $r)" }
+    foreach ($e in $extra) { $cscArgs += "/r:$e" }
     $log = & $csc @cscArgs @files 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) {
         $first = ($log -split "`r?`n" | Where-Object { $_ -match 'error' } | Select-Object -First 1)
@@ -192,6 +197,7 @@ function Get-CodeBuild($mod) {
     if (-not (Test-Path $template)) { throw "bundle_template not found: $template" }
     [TTBundle]::Build($template, (Join-Path $out ($mod.Name + '_bundle')), $mod.Name)
 
+    foreach ($e in $extra) { Copy-Item $e (Join-Path $out (Split-Path $e -Leaf)) }
     Remove-Item $work -Recurse -Force
     [IO.File]::WriteAllText($stamp, $key)
     return $out
@@ -245,6 +251,7 @@ function Get-Mods {
             Version = (Get-SourceVersion $d.FullName $meta)
             Source  = $d.FullName
             Problem = $problem
+            Meta    = $meta
         }
         if (-not $mod.Problem -and (Get-CodeSources $mod).Count -gt 0) {
             try { [void](Get-CodeBuild $mod) } catch { $mod.Problem = "$($_.Exception.Message)" }

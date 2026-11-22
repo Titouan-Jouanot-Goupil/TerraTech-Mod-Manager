@@ -1,0 +1,5 @@
+{
+  "display": "Indestructible Resources",
+  "version": "0.1.0-dev",
+  "references": ["../_lib/0Harmony.dll"]
+}

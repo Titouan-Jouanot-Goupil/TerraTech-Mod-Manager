@@ -70,6 +70,14 @@ public class DedupSearchHandler : ItemSearchHandler
             Inner.HandleExpandSearch(builder, entryStack, prevStack, out availItems);
             return;
         }
+        if (Enabled && opensPipe && entryStack != null && IsUselessConverter(builder as ItemListRequest, Inner as ItemSearchConverter))
+        {
+            // 1.2.1-dev: what the game does for a factory that can't take orders: offer what's
+            // in its output stack, open no branch behind it.
+            Pruned++;
+            availItems = ItemSearchAvailableItems.ProcessedAndNonProcessed;
+            return;
+        }
         if (Enabled && entryStack != null && FirstVisit(builder as ItemListRequest, entryStack, prevStack, opensPipe))
         {
             Expanded++;
@@ -119,9 +127,10 @@ public class DedupSearchHandler : ItemSearchHandler
         return false;
     }
 
-    static bool FirstVisit(ItemListRequest req, ModuleItemHolder.Stack entry, ModuleItemHolder.Stack prev, bool oncePerContext)
+    // Starts fresh state when a new search begins; false when the search can't be tracked.
+    static bool TrackSearch(ItemListRequest req)
     {
-        if (req == null || s_RequestId == null || s_CurNode == null) return true;
+        if (req == null || s_RequestId == null || s_CurNode == null) return false;
         int id = (int)s_RequestId.GetValue(null);
         if (id != s_LastId || !ReferenceEquals(req, s_LastRequest))
         {
@@ -129,17 +138,98 @@ public class DedupSearchHandler : ItemSearchHandler
             s_Seen.Clear();
             s_PipeCtx.Clear();
             s_CtxIds.Clear();
+            s_NeededByPipe.Clear();
             s_LastId = id;
             s_LastRequest = req;
         }
-        object pipe = null;
+        return true;
+    }
+
+    // The pipe of the node the search is expanding (null for the root).
+    static object CurrentPipe(ItemListRequest req)
+    {
         object node = s_CurNode.GetValue(req);
-        if (node != null)
+        if (node == null) return null;
+        if (s_NodePipe == null) s_NodePipe = node.GetType().GetField("itemPipe", Any);
+        return s_NodePipe != null ? s_NodePipe.GetValue(node) : null;
+    }
+
+    // ------------------------------------------------------------------ useless factory branches
+    // 1.2.1-dev. A rebuild was still ~389,000 expansions in 1,237 filter/factory contexts: every
+    // factory reachable by belt opens a branch (ItemListRequest.PushConverter), and behind it
+    // every belt is walked again, up to 5 factories deep (ItemPipe.CanAddConverter). Most of
+    // those branches can never be used: the game's build pass only asks a branch's factory for
+    // an item its parent needs (ItemPipeConverter.TryBuildItem -> GetRecipeProducing).
+    // So each branch gets the set of items it can be asked for:
+    //  - the root: everything (1.2.2-dev);
+    //  - a factory branch: inputs of the factory's recipes whose output its parent needs;
+    //  - a filter branch: same as its parent.
+    // A factory none of whose recipes makes an item of that set gets no branch (e.g. a refinery
+    // behind a fabricator that uses no bricks, a component factory behind a refinery).
+    // Unknown recipes = no cut.
+    public static int Pruned;
+    static readonly Dictionary<object, HashSet<ItemTypeInfo>> s_NeededByPipe = new Dictionary<object, HashSet<ItemTypeInfo>>(new RefEq());
+
+    static bool IsUselessConverter(ItemListRequest req, ItemSearchConverter conv)
+    {
+        if (conv == null || !TrackSearch(req)) return false;
+        HashSet<ItemTypeInfo> needed = NeededFor(CurrentPipe(req), req);
+        if (needed == null) return false;
+        bool anyRecipe = false;
+        foreach (RecipeTable.Recipe r in conv.GetAllRecipes())
         {
-            if (s_NodePipe == null) s_NodePipe = node.GetType().GetField("itemPipe", Any);
-            if (s_NodePipe != null) pipe = s_NodePipe.GetValue(node);
+            if (r == null || r.m_OutputItems == null) continue;
+            anyRecipe = true;
+            foreach (RecipeTable.Recipe.ItemSpec o in r.m_OutputItems)
+                if (o != null && needed.Contains(o.m_Item)) return false;
         }
-        int ctx = ContextOf(pipe);
+        return anyRecipe;
+    }
+
+    static HashSet<ItemTypeInfo> NeededFor(object pipe, ItemListRequest req)
+    {
+        // 1.2.2-dev: no cut at the root. The fabricator's GetAllRecipes may not hold the block it
+        // is making (a GeoCorp battery on the HE fabricator), and 1.2.1-dev then cut every factory
+        // that makes its components: after a reload the search ordered nothing.
+        if (pipe == null) return null;
+        HashSet<ItemTypeInfo> n;
+        if (s_NeededByPipe.TryGetValue(pipe, out n)) return n;
+        object parent = s_Parent != null ? s_Parent.GetValue(pipe) : null;
+        HashSet<ItemTypeInfo> pn = NeededFor(parent, req);
+        bool converter;
+        object src = SourceOf(pipe, out converter);
+        n = converter ? InputsFor(src as ItemSearchConverter, pn) : pn;
+        s_NeededByPipe[pipe] = n;
+        return n;
+    }
+
+
+    // Inputs of the converter's recipes that make something in `wanted` (all recipes if wanted
+    // is null). null = unknown (no recipes, or the parent is unknown and this is not the root).
+    static HashSet<ItemTypeInfo> InputsFor(ItemSearchConverter conv, HashSet<ItemTypeInfo> wanted)
+    {
+        if (conv == null) return null;
+        var set = new HashSet<ItemTypeInfo>();
+        bool anyRecipe = false;
+        foreach (RecipeTable.Recipe r in conv.GetAllRecipes())
+        {
+            if (r == null || r.m_InputItems == null || r.m_OutputItems == null) continue;
+            anyRecipe = true;
+            bool useful = wanted == null;
+            if (!useful)
+                foreach (RecipeTable.Recipe.ItemSpec o in r.m_OutputItems)
+                    if (o != null && wanted.Contains(o.m_Item)) { useful = true; break; }
+            if (!useful) continue;
+            foreach (RecipeTable.Recipe.ItemSpec i in r.m_InputItems)
+                if (i != null) set.Add(i.m_Item);
+        }
+        return anyRecipe ? set : null;
+    }
+
+    static bool FirstVisit(ItemListRequest req, ModuleItemHolder.Stack entry, ModuleItemHolder.Stack prev, bool oncePerContext)
+    {
+        if (!TrackSearch(req)) return true;
+        int ctx = ContextOf(CurrentPipe(req));
         HashSet<Visit> seen;
         if (!s_Seen.TryGetValue(ctx, out seen)) { seen = new HashSet<Visit>(); s_Seen[ctx] = seen; }
         bool first = oncePerContext ? seen.Add(new Visit(entry.myHolder, null)) : seen.Add(new Visit(entry, prev));

@@ -40,11 +40,16 @@ public class TechRouter
 
     public bool IsValid { get { return m_Tech != null && m_Tech.blockman != null && m_Tech.Holders != null; } }
 
-    public void Shutdown() { }
+    public void Shutdown()
+    {
+        try { if (IsValid) UnhookBlockEvents(true); }
+        catch (Exception e) { m_Mod.LogError("shutdown", e); }
+    }
 
     public void Tick(float now)
     {
         if (!IsValid) return;
+        HookBlockEvents();
         WrapHandlers();   // every frame, so a new block is wrapped before the game's next search
         int hb = m_Tech.Holders.HeartbeatCount;   // work in step with the game's item passing
         if (hb == m_LastHeartbeat) return;
@@ -64,7 +69,10 @@ public class TechRouter
                   .Append("; game search: handlers wrapped ").Append(m_Wrapped)
                   .Append(", expanded ").Append(DedupSearchHandler.Expanded).Append(", repeats skipped ").Append(DedupSearchHandler.Skipped)
                   .Append(", searches ").Append(DedupSearchHandler.Searches).Append(", biggest ").Append(DedupSearchHandler.BiggestSearch)
-                  .Append(" expansions in ").Append(DedupSearchHandler.BiggestContexts).Append(" filter/factory contexts");
+                  .Append(" expansions in ").Append(DedupSearchHandler.BiggestContexts).Append(" filter/factory contexts")
+                  .Append(", useless factory branches cut ").Append(DedupSearchHandler.Pruned)
+                  .Append("; blocks placed/removed: ").Append(LogicBlocksPassed).Append(" logistics (searches rebuilt), ")
+                  .Append(PlainBlocksSkipped).Append(" plain (no rebuild)");
                 if (m_Failed > 0)
                 {
                     sb.Append(" [");
@@ -82,6 +90,8 @@ public class TechRouter
             m_Pulled = m_Forced = m_Failed = m_Wrapped = 0;
             DedupSearchHandler.Expanded = DedupSearchHandler.Skipped = 0;
             DedupSearchHandler.Searches = DedupSearchHandler.BiggestSearch = DedupSearchHandler.BiggestContexts = 0;
+            DedupSearchHandler.Pruned = 0;
+            LogicBlocksPassed = PlainBlocksSkipped = 0;
             m_FailReasons.Clear();
         }
     }
@@ -187,6 +197,7 @@ public class TechRouter
             }
             if (maker != null) anyProgressPossible = true;
             report.Append(maker != null ? " (asked " + BlockName(maker) + ")" : " (no idle machine can make it)");
+            if (maker == null) AppendMakerStates(report, type, m);
             AppendWhere(report, type, true);
         }
 
@@ -221,6 +232,76 @@ public class TechRouter
             n++;
         }
         m_Mod.Log("asked " + n + " machines to rebuild their item search with the fix (searches made before the mod started were cut off).");
+    }
+
+    // ------------------------------------------------------------------ plain blocks don't rebuild searches
+    // 1.2.1-dev. From the IL: TechHolders subscribes OnBlockAddedOrRemoved to the tech's
+    // AttachEvent and DetachEvent. It re-places the stack arrows and sends CraftingSetupChanged,
+    // and every machine (ModuleItemConsume.OnCraftingSetupChanged) then flags its item search
+    // dirty: the next heartbeat rebuilds every search, for ANY block (a plain GSO cube too).
+    // A block without an item holder or recipe provider can't change what the searches find, so
+    // the game's handler now runs with CraftingSetupChanged silenced for those blocks. Logistics
+    // blocks still go through untouched.
+    static readonly MethodInfo s_OnBlockAddedOrRemoved = typeof(TechHolders).GetMethod("OnBlockAddedOrRemoved", Any);
+    Action<TankBlock, Tank> m_GameBlockHandler, m_OurBlockHandler;
+    Action<Tank> m_OurRecycled;
+    TechHolders m_HookedHolders;
+    public int PlainBlocksSkipped, LogicBlocksPassed;
+
+    void HookBlockEvents()
+    {
+        if (m_HookedHolders != null || s_OnBlockAddedOrRemoved == null) return;
+        TechHolders h = m_Tech.Holders;
+        m_GameBlockHandler = (Action<TankBlock, Tank>)Delegate.CreateDelegate(typeof(Action<TankBlock, Tank>), h, s_OnBlockAddedOrRemoved);
+        m_OurBlockHandler = OnBlockAddedOrRemoved;
+        m_OurRecycled = OnTechRecycled;
+        m_Tech.AttachEvent.Unsubscribe(m_GameBlockHandler);
+        m_Tech.DetachEvent.Unsubscribe(m_GameBlockHandler);
+        m_Tech.AttachEvent.Subscribe(m_OurBlockHandler);
+        m_Tech.DetachEvent.Subscribe(m_OurBlockHandler);
+        m_Tech.TankRecycledEvent.Subscribe(m_OurRecycled);
+        m_HookedHolders = h;
+    }
+
+    // putGameBack: false when the tech is being recycled (the game unsubscribes its own handler
+    // then, and checks nothing is left on the tech's events).
+    void UnhookBlockEvents(bool putGameBack)
+    {
+        if (m_HookedHolders == null) return;
+        m_Tech.AttachEvent.Unsubscribe(m_OurBlockHandler);
+        m_Tech.DetachEvent.Unsubscribe(m_OurBlockHandler);
+        if (putGameBack)
+        {
+            m_Tech.TankRecycledEvent.Unsubscribe(m_OurRecycled);
+            m_Tech.AttachEvent.Subscribe(m_GameBlockHandler);
+            m_Tech.DetachEvent.Subscribe(m_GameBlockHandler);
+        }
+        m_HookedHolders = null;
+    }
+
+    void OnTechRecycled(Tank tech)
+    {
+        try { UnhookBlockEvents(false); }
+        catch (Exception e) { m_Mod.LogError("tech recycled", e); }
+    }
+
+    void OnBlockAddedOrRemoved(TankBlock block, Tank tech)
+    {
+        TechHolders h = m_HookedHolders;
+        if (h == null) return;
+        bool logistics = !DedupSearchHandler.Enabled || block == null
+            || block.GetComponent<ModuleItemHolder>() != null || block.GetComponent<ModuleRecipeProvider>() != null;
+        if (logistics)
+        {
+            LogicBlocksPassed++;
+            m_GameBlockHandler(block, tech);
+            return;
+        }
+        PlainBlocksSkipped++;
+        EventNoParams saved = h.CraftingSetupChanged;
+        h.CraftingSetupChanged = default(EventNoParams);
+        try { m_GameBlockHandler(block, tech); }
+        finally { h.CraftingSetupChanged = saved; }
     }
 
     // ------------------------------------------------------------------ crafts stuck after a reload
@@ -275,6 +356,53 @@ public class TechRouter
         if (consume == null || consume.stack == null || consume.stack.items.Count > 0) return false;
         if (m.block == null || m.block.tank == null) return false;
         return true;
+    }
+
+    // 1.2.2-dev diagnostic: after a reload, two factories stayed busy making nothing and the
+    // fabricator's last component never came. For each machine that could make the type, log
+    // what holds it: its recipe, who asked for it (1 = player, locked; 2 = another machine,
+    // cancelled by the game when not asked again each heartbeat), what it still misses, whether
+    // it's operating, beats left, and items waiting to go out.
+    static readonly FieldInfo s_LastBuildRequest = typeof(ModuleItemConsume).GetField("m_LastBuildRequestHeartbeat", Any);
+
+    void AppendMakerStates(StringBuilder sb, ItemTypeInfo type, ModuleItemConsume asker)
+    {
+        sb.Append(" {");
+        bool first = true;
+        foreach (ModuleItemConsume f in m_Tech.blockman.IterateBlockComponents<ModuleItemConsume>())
+        {
+            if (f == null || f == asker || !f.ConvertsToType(type)) continue;
+            if (!first) sb.Append("; ");
+            first = false;
+            sb.Append(BlockName(f));
+            try
+            {
+                RecipeTable.Recipe r = f.Recipe;
+                if (r == null) { sb.Append(" no recipe"); }
+                else
+                {
+                    sb.Append(" making");
+                    if (r.m_OutputItems != null)
+                        foreach (RecipeTable.Recipe.ItemSpec o in r.m_OutputItems)
+                            if (o != null) sb.Append(' ').Append(o.m_Item);
+                }
+                if (s_Progress != null)
+                {
+                    ModuleItemConsume.Progress p = (ModuleItemConsume.Progress)s_Progress.GetValue(f);
+                    sb.Append(", requester ").Append((int)p.requester).Append(", repeat ").Append(p.repeatRecipe)
+                      .Append(", output queue ").Append(p.outputQueue != null ? p.outputQueue.Count : 0);
+                }
+                List<ItemTypeInfo> rem = r != null ? f.InputsRemaining : null;
+                sb.Append(", missing ").Append(rem != null ? rem.Count : 0).Append(", operating ").Append(f.IsOperating);
+                if (r != null && s_BeatsLeft != null) sb.Append(", beats left ").Append(s_BeatsLeft.Invoke(f, null));
+                if (s_LastBuildRequest != null)
+                    sb.Append(", last asked ").Append(m_Tech.Holders.HeartbeatCount - (int)s_LastBuildRequest.GetValue(f)).Append(" beats ago");
+                RecipeTable.Recipe want = f.GetRecipeProducing(type);
+                sb.Append(", would accept ").Append(want != null && f.CanAcceptRecipeRequest(want));
+            }
+            catch (Exception e) { sb.Append(" (state unreadable: ").Append(e.GetType().Name).Append(')'); }
+        }
+        sb.Append('}');
     }
 
     bool SomeoneMakes(ItemTypeInfo type)

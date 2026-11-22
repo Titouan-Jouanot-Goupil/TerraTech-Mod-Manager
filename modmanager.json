@@ -12,7 +12,7 @@
   "version_regex": "",
   "process_names": ["TerraTechWin64"],
   "managed_dir": "TerraTechWin64_Data\\Managed",
-  "code_references": ["mscorlib.dll", "System.dll", "System.Core.dll", "Assembly-CSharp.dll", "UnityEngine.dll", "UnityEngine.CoreModule.dll", "UnityEngine.Networking.dll"],
+  "code_references": ["mscorlib.dll", "System.dll", "System.Core.dll", "Assembly-CSharp.dll", "UnityEngine.dll", "UnityEngine.CoreModule.dll", "UnityEngine.Networking.dll", "UnityEngine.UI.dll", "UnityEngine.UIModule.dll", "UnityEngine.TextRenderingModule.dll", "Unity.TextMeshPro.dll"],
   "bundle_template": "TerraTechWin64_Data\\StreamingAssets\\population.default",
   "csc": "%WINDIR%\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe"
 }

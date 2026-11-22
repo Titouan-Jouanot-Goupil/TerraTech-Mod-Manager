@@ -1,10 +1,14 @@
-// FabricatorRouting 1.2.0: helps the game's own item routing on big bases.
+// FabricatorRouting 1.2.6-dev: helps the game's own item routing on big bases.
 //  - Machines missing inputs force-pull them from the conveyors next to them (TechRouter).
 //  - Machines stuck on the same missing inputs get an idle factory ordered to make them.
 //  - The game's item search no longer re-walks the same conveyors until its 1,000,000-step cap
 //    ("Recursion error in item list request search", 3+ s frames): see SearchDedup.cs.
 //  - 1.2.0: one search branch per factory/filter, crafts finished after a reload, searches rebuilt once the mod starts.
-// Design: docs/routing-design.md. No Harmony: public game hooks and reflection only.
+//  - 1.2.1-dev: plain blocks no longer rebuild every search; factory branches that can never be used are cut.
+//  - 1.2.2-dev: no factory cut at the root (it stopped orders after a reload); stuck lines show each factory's state.
+//  - 1.2.5-dev: GameFixes (Harmony): autosave every 5 minutes, Tech Manager thumbnails no longer log ~1,800 errors.
+//  - 1.2.6-dev: dev tools removed (spike recorder, profiler).
+// Design: docs/routing-design.md. Routing uses public game hooks and reflection; Harmony only for GameFixes.
 // C# 5 only (the compiler built into Windows): no $"", no ?., no => members.
 
 using System;
@@ -35,10 +39,19 @@ public class FabricatorRoutingMod : ModBase
         Current = this;
         DedupSearchHandler.Enabled = true;
         Debug.Log(Tag + "v" + Version + " loaded (" + (Version.Contains("-dev") ? "development build" : "release") + ").");
+        HarmonyLoader.Hook();
+        try { StartFixes(); }
+        catch (Exception e) { Debug.LogError(Tag + "game fixes could not start (0Harmony.dll missing?): " + e.GetType().Name + ": " + e.Message); }
     }
+
+    // separate method: if 0Harmony.dll can't load, only this call fails (when it is compiled)
+    void StartFixes() { GameFixes.Install(Log); }
+    void StopFixes() { GameFixes.Uninstall(); }
 
     public override void DeInit()
     {
+        try { StopFixes(); } catch { }
+        GameFixes.RestoreAutoSave();
         DedupSearchHandler.Enabled = false;   // wrapped handlers stay on blocks and just pass through
         foreach (TechRouter r in m_Routers.Values)
             r.Shutdown();
@@ -74,6 +87,7 @@ public class FabricatorRoutingMod : ModBase
         {
             if (IsClientOnly())
                 return;
+            GameFixes.Tick(Log);
             float now = Time.unscaledTime;
             if (now >= m_NextScan)
             {

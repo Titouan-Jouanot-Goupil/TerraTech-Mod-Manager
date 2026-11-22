@@ -2,3 +2,6 @@
 .build/
 # what is installed on this PC
 .installed.json
+
+# personal logbook
+Journal de bord.md
